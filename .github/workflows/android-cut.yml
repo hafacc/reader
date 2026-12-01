@@ -1,5 +1,5 @@
 # Cut a release of the Android app: bump its version on main, tag it, then start
-# android-publish.yml on the tag.
+# android-publish.yml on the tag. Started by hand, or by cut.yml.
 name: android-cut
 
 on:
@@ -9,6 +9,12 @@ on:
         description: semver bump
         type: choice
         options: [patch, minor, major]
+        default: patch
+  workflow_call:
+    inputs:
+      bump:
+        description: semver bump (patch, minor or major)
+        type: string
         default: patch
 
 permissions: {}
