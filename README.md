@@ -47,3 +47,5 @@ Run by hand from the Actions tab:
   `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` and `PLAY_SERVICE_ACCOUNT_JSON`.
 - `web-deploy` publishes `main` to GitHub Pages (Settings, Pages: source
   GitHub Actions, custom domain `reader.hafa.cc`).
+- `cut` runs `android-cut` and `web-deploy` together, each behind its own
+  checkbox, for changes that reach both.

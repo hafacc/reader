@@ -1,0 +1,41 @@
+# Cut a release of the Android app and publish main's web app in one go, for changes that
+# reach both. Each is its own workflow, which tests itself.
+name: cut
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Android semver bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      android:
+        description: Android app
+        type: boolean
+        default: true
+      web:
+        description: deploy the web app
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  android:
+    if: inputs.android
+    uses: ./.github/workflows/android-cut.yml
+    with:
+      bump: ${{ inputs.bump }}
+    permissions:
+      contents: write # push the bump + tag
+      actions: write # start the publish
+      pull-requests: read # build.yml asks for it; unused here
+
+  web:
+    if: inputs.web
+    uses: ./.github/workflows/web-deploy.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
