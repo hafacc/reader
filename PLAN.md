@@ -355,14 +355,17 @@ decides). Web with the extension closed gets nothing until a device opens.
     the next).
   - *Sections:* an article's address is its `<source url>` when the feed gives
     one, else its link; its site is the host without a leading `www.`. Worked
-    out when shown, per feed from the feed's stored articles in the view: when
-    they span more than one site, each article's only section is its site.
-    Otherwise sections come from the path: the last part, parts with a digit
+    out when shown, per feed from the feed's stored articles in the view (read
+    ones too). The feed's own site is the site of its site address when one of
+    those articles is on it, else the site of more than half of them, else
+    none. An article on another site has its site as its only section (so
+    Hacker News shows each link's site). Sections of articles on the feed's
+    own site come from the path: the last part, parts with a digit
     and English month names and abbreviations are dropped (parts are
-    lower-cased and percent-decoded first); a part counts only when two of the
-    feed's articles have it at that place under the same parents; leading
-    parts every article shares are skipped; each level that splits the
-    articles gives a chip (`us`, `us/politics`). In the panel a section is
+    lower-cased and percent-decoded first); a part counts only when two of
+    those articles have it at that place under the same parents; leading
+    parts all of them share are skipped; each level that splits them gives a
+    chip (`us`, `us/politics`). In the panel a section is
     followed by those under it. Turning one off stores its full place
     (`nytimes.com/us/politics`) in `offTopics` as `section:{place}`, and hides
     every article whose own place (site, then all its kept path parts) is that

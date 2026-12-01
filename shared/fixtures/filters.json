@@ -2208,6 +2208,296 @@
           ]
         ]
       }
+    },
+    {
+      "name": "an article off the feed's site",
+      "siteUrl": "https://www.nytimes.com/section/food",
+      "input": [
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://www.nytimes.com/2026/12/01/dining/holiday-cookies.html",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        },
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://www.nytimes.com/2026/12/01/dining/oyster-bars.html",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        },
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://www.nytimes.com/2026/11/30/dining/drinks/natural-wine.html",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        },
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://www.nytimes.com/2026/11/29/dining/drinks/winter-cocktails.html",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        },
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://cooking.nytimes.com/article/2026-holiday-cookie-week-recipes",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        }
+      ],
+      "output": {
+        "sections": [
+          [],
+          [],
+          [
+            {
+              "label": "drinks",
+              "place": "nytimes.com/dining/drinks"
+            }
+          ],
+          [
+            {
+              "label": "drinks",
+              "place": "nytimes.com/dining/drinks"
+            }
+          ],
+          [
+            {
+              "label": "cooking.nytimes.com",
+              "place": "cooking.nytimes.com"
+            }
+          ]
+        ],
+        "counts": [
+          {
+            "label": "drinks",
+            "place": "nytimes.com/dining/drinks",
+            "count": 2
+          },
+          {
+            "label": "cooking.nytimes.com",
+            "place": "cooking.nytimes.com",
+            "count": 1
+          }
+        ],
+        "groups": [],
+        "articleTopics": [
+          [],
+          [],
+          [],
+          [],
+          []
+        ]
+      }
+    },
+    {
+      "name": "most articles on one site",
+      "siteUrl": "https://example.substack.com/",
+      "input": [
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://example.com/news/one",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        },
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://example.com/news/two",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        },
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://example.com/sports/three",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        },
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://example.com/sports/four",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        },
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://other.org/news/five",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        }
+      ],
+      "output": {
+        "sections": [
+          [
+            {
+              "label": "news",
+              "place": "example.com/news"
+            }
+          ],
+          [
+            {
+              "label": "news",
+              "place": "example.com/news"
+            }
+          ],
+          [
+            {
+              "label": "sports",
+              "place": "example.com/sports"
+            }
+          ],
+          [
+            {
+              "label": "sports",
+              "place": "example.com/sports"
+            }
+          ],
+          [
+            {
+              "label": "other.org",
+              "place": "other.org"
+            }
+          ]
+        ],
+        "counts": [
+          {
+            "label": "news",
+            "place": "example.com/news",
+            "count": 2
+          },
+          {
+            "label": "sports",
+            "place": "example.com/sports",
+            "count": 2
+          },
+          {
+            "label": "other.org",
+            "place": "other.org",
+            "count": 1
+          }
+        ],
+        "groups": [],
+        "articleTopics": [
+          [],
+          [],
+          [],
+          [],
+          []
+        ]
+      }
+    },
+    {
+      "name": "the feed's site among many",
+      "siteUrl": "https://news.ycombinator.com/",
+      "input": [
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://news.ycombinator.com/item?id=1",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        },
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://news.ycombinator.com/item?id=2",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        },
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://openbsd.org/news/one",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        },
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://marc.info/lists/two",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        },
+        {
+          "title": "t",
+          "summary": "s",
+          "url": "https://efe.com/world/three",
+          "sourceUrl": "",
+          "categories": [],
+          "categorySchemes": []
+        }
+      ],
+      "output": {
+        "sections": [
+          [],
+          [],
+          [
+            {
+              "label": "openbsd.org",
+              "place": "openbsd.org"
+            }
+          ],
+          [
+            {
+              "label": "marc.info",
+              "place": "marc.info"
+            }
+          ],
+          [
+            {
+              "label": "efe.com",
+              "place": "efe.com"
+            }
+          ]
+        ],
+        "counts": [
+          {
+            "label": "efe.com",
+            "place": "efe.com",
+            "count": 1
+          },
+          {
+            "label": "marc.info",
+            "place": "marc.info",
+            "count": 1
+          },
+          {
+            "label": "openbsd.org",
+            "place": "openbsd.org",
+            "count": 1
+          }
+        ],
+        "groups": [],
+        "articleTopics": [
+          [],
+          [],
+          [],
+          [],
+          []
+        ]
+      }
     }
   ],
   "places": [

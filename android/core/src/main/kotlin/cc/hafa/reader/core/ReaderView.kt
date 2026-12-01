@@ -505,8 +505,8 @@ fun feedSettings(settings: Map<String, ViewSettings>, feedId: String): ViewSetti
 
 private val NO_FILTERS = ViewFilters(emptyList(), emptyMap(), GroupOrder(emptyList()), applies = false)
 
-/** The articles and filters of the last [filtersOf], reused while the articles' addresses and topics stay the same. */
-private class CountedFilters(val entries: List<Entry>, val filters: ViewFilters)
+/** The articles, feed sites and filters of the last [filtersOf], reused while the articles' addresses and topics and the sites stay the same. */
+private class CountedFilters(val entries: List<Entry>, val sites: Map<String, String>, val filters: ViewFilters)
 
 @Volatile
 private var lastFilters: CountedFilters? = null
@@ -520,11 +520,11 @@ private fun sameArticles(first: List<Entry>, second: List<Entry>): Boolean =
                 known.url == other.url && known.sourceUrl == other.sourceUrl
         }
 
-/** Each article's section chips, worked out per feed from all of that feed's articles given. */
-private fun sectionsByEntry(entries: List<Entry>): Map<String, List<SectionChip>> {
+/** Each article's section chips, worked out per feed from all of that feed's articles given and its site in [sites]. */
+private fun sectionsByEntry(entries: List<Entry>, sites: Map<String, String>): Map<String, List<SectionChip>> {
     val chips = HashMap<String, List<SectionChip>>()
-    for (articles in entries.groupBy { entry -> entry.feedId }.values) {
-        for ((index, sections) in feedSections(articles).withIndex()) {
+    for ((feedId, articles) in entries.groupBy { entry -> entry.feedId }) {
+        for ((index, sections) in feedSections(articles, sites[feedId] ?: "").withIndex()) {
             if (sections.isNotEmpty()) {
                 chips[articles[index].id] = sections
             }
@@ -533,15 +533,15 @@ private fun sectionsByEntry(entries: List<Entry>): Map<String, List<SectionChip>
     return chips
 }
 
-/** The sections and topic groups of a view's [entries]; none in Starred. */
-private fun filtersOf(selection: Selection, entries: List<Entry>): ViewFilters {
+/** The sections and topic groups of a view's [entries], given each feed's site in [sites]; none in Starred. */
+private fun filtersOf(selection: Selection, entries: List<Entry>, sites: Map<String, String>): ViewFilters {
     val cached = lastFilters
     return if (selection == Selection.Starred) {
         NO_FILTERS
-    } else if (cached != null && sameArticles(cached.entries, entries)) {
+    } else if (cached != null && cached.sites == sites && sameArticles(cached.entries, entries)) {
         cached.filters
     } else {
-        val byEntry = sectionsByEntry(entries)
+        val byEntry = sectionsByEntry(entries, sites)
         val topicFeeds = HashMap<String, MutableSet<String>>()
         val sectionFeeds = HashMap<String, MutableSet<String>>()
         for (entry in entries) {
@@ -553,7 +553,7 @@ private fun filtersOf(selection: Selection, entries: List<Entry>): ViewFilters {
             }
         }
         ViewFilters(sectionCounts(byEntry.values), byEntry, GroupOrder(topicGroups(entries)), true, topicFeeds, sectionFeeds)
-            .also { filters -> lastFilters = CountedFilters(entries, filters) }
+            .also { filters -> lastFilters = CountedFilters(entries, sites, filters) }
     }
 }
 
@@ -614,7 +614,7 @@ fun deriveView(state: ReaderState): ReaderView {
         filtersHide = filtersHide,
         shownFiltered = shownFiltered,
         topicOrder = topicOrderOf(baseEntries),
-        filters = filtersOf(selection, baseEntries),
+        filters = filtersOf(selection, baseEntries, state.feeds.associate { feed -> feed.id to feed.siteUrl }),
         viewTitle = viewTitle,
         viewFeedIds = viewFeedIds,
         filterFeedIds = filterFeedIds,

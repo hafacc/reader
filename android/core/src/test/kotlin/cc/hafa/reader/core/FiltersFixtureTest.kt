@@ -52,7 +52,7 @@ class FiltersFixtureTest {
             val name = case.text("name")
             val entries = case.items("input").map(::article)
             val output = case.jsonObject.getValue("output")
-            val sections = feedSections(entries)
+            val sections = feedSections(entries, case.text("siteUrl"))
             assertEquals(output.items("sections").map { article -> article.jsonArray.map(::chip) }, sections, name)
             assertEquals(
                 output.items("counts").map { item ->

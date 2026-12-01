@@ -257,41 +257,70 @@ function folderSections(domain: string, paths: string[][]): SectionChip[][] {
   return result;
 }
 
+/** The site of the address without `www.`; empty when it cannot be read. */
+function siteOf(address: string): string {
+  return URL.canParse(address)
+    ? new URL(address).hostname.replace(WWW, "")
+    : "";
+}
+
+/**
+ * The feed's own site among its articles' sites: the feed's site when an
+ * article is on it, else the site of more than half the articles; empty for
+ * none.
+ */
+function homeSite(domains: readonly string[], siteUrl: string): string {
+  const feedSite = siteOf(siteUrl);
+  let home = "";
+  if (feedSite !== "" && domains.includes(feedSite)) {
+    home = feedSite;
+  } else {
+    const counts = new Map<string, number>();
+    for (const domain of domains) {
+      counts.set(domain, (counts.get(domain) ?? 0) + 1);
+    }
+    for (const [domain, count] of counts) {
+      if (count * 2 > domains.length) {
+        home = domain;
+      }
+    }
+  }
+  return home;
+}
+
 /**
  * Each article's section chips, outermost first, worked out from all the
  * articles of one feed.
  *
- * When the articles' addresses (`sectionAddress`) span more than one site,
- * each article's only section is its site. Otherwise sections come from the
- * folders of the addresses (`articlePlace`): a folder counts only when two
- * articles have it under the same parents, folders every article shares are
- * skipped, and each folder that splits the articles gives a chip, so
+ * The feed's own site is its `siteUrl` when an article is on it, else the
+ * site of more than half the articles. An article elsewhere gets its site as
+ * its only section. Sections of articles on the feed's own site come from the
+ * folders of their addresses (`articlePlace`): a folder counts only when two
+ * of those articles have it under the same parents, folders all of them share
+ * are skipped, and each folder that splits them gives a chip, so
  * `/us/politics/` gives `us` and `us/politics`.
  */
 export function feedSections(
   entries: readonly SectionSource[],
+  siteUrl = "",
 ): SectionChip[][] {
   const found = entries.map((entry) => placeOf(sectionAddress(entry)));
-  const domains = new Set(
-    found.map(({ domain }) => domain).filter((domain) => domain !== ""),
+  const domains = found
+    .map(({ domain }) => domain)
+    .filter((domain) => domain !== "");
+  const home = homeSite(domains, siteUrl);
+  const result = found.map(({ domain }) =>
+    domain === "" || domain === home ? [] : [{ label: domain, place: domain }],
   );
-  let result: SectionChip[][];
-  if (domains.size > 1) {
-    result = found.map(({ domain }) =>
-      domain === "" ? [] : [{ label: domain, place: domain }],
-    );
-  } else {
-    const [domain = ""] = domains;
-    const usable = found.map((place, index) => ({ place, index }));
-    const kept = usable.filter(({ place }) => place.domain !== "");
-    const chips = folderSections(
-      domain,
-      sharedPaths(kept.map(({ place }) => place.parts)),
-    );
-    result = found.map(() => []);
-    for (const [position, { index }] of kept.entries()) {
-      result[index] = chips[position] ?? [];
-    }
+  const kept = found
+    .map((place, index) => ({ place, index }))
+    .filter(({ place }) => place.domain !== "" && place.domain === home);
+  const chips = folderSections(
+    home,
+    sharedPaths(kept.map(({ place }) => place.parts)),
+  );
+  for (const [position, { index }] of kept.entries()) {
+    result[index] = chips[position] ?? [];
   }
   return result;
 }

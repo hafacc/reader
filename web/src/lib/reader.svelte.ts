@@ -396,14 +396,17 @@ function sameArticles(
   );
 }
 
-/** Each article's section chips, worked out per feed from all of that feed's articles given. */
+/** Each article's section chips, worked out per feed from all of that feed's articles given and its site. */
 function sectionsByEntry(
   entries: readonly Entry[],
+  feeds: readonly Feed[],
 ): Map<string, SectionChip[]> {
+  const sites = new Map(feeds.map((feed) => [feed.id, feed.siteUrl]));
   const byFeed = Map.groupBy(entries, (entry) => entry.feedId);
   const chips = new Map<string, SectionChip[]>();
-  for (const articles of byFeed.values()) {
-    for (const [index, sections] of feedSections(articles).entries()) {
+  for (const [id, articles] of byFeed) {
+    const site = sites.get(id) ?? "";
+    for (const [index, sections] of feedSections(articles, site).entries()) {
       const article = articles[index];
       if (article !== undefined && sections.length > 0) {
         chips.set(article.id, sections);
@@ -674,7 +677,7 @@ export class Reader {
   /** Each article's section chips in the current view, from its own feed's articles; none in Starred. */
   articleSections = $derived(
     this.filtersApply
-      ? sectionsByEntry(this.countedArticles)
+      ? sectionsByEntry(this.countedArticles, this.feeds)
       : new Map<string, SectionChip[]>(),
   );
 
