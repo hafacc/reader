@@ -17,5 +17,8 @@ Public settings (the extension's id, the Firebase web config) are committed in
 `src/lib/config.ts`; there are no environment variables. The privacy policy and
 terms are plain pages in `src/routes/(policy)/`, built without script; the
 delete account page there (`/delete`) is the one with script.
+The app page is built as an empty shell, so `src/hooks.server.ts` writes its
+title, description, link-preview tags and a no-script description into it.
+`static/og.png` is the link-preview picture.
 `bun scripts/icons.ts` regenerates `static/` icons from
 `../design/icons/logo.svg` (needs rsvg-convert and ImageMagick).

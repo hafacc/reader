@@ -212,6 +212,8 @@ export const copy = {
   syncDeleting: "Deleting…",
   /** Deleting the account did not work. */
   syncDeleteFailed: "Could not delete the account. Try again.",
+  /** What the landing page says to a browser with script turned off. */
+  noScript: "Reader needs JavaScript to run.",
   /** Link to the privacy policy. */
   privacy: "Privacy",
   /** Link to the terms of service. */
