@@ -25,6 +25,7 @@ interface FiltersFixture {
   names: { input: string[]; output: string[] };
   feeds: {
     name: string;
+    siteUrl?: string;
     input: FilterEntry[];
     output: {
       sections: SectionChip[][];
@@ -55,7 +56,7 @@ test.each(fixture.feeds.map((item) => [item.name, item] as const))(
       url: entry.url ?? "",
       sourceUrl: entry.sourceUrl,
     }));
-    const sections = feedSections(sources);
+    const sections = feedSections(sources, item.siteUrl);
     const groups = topicGroups(item.input);
     const order = groupOrder(groups);
     expect(sections).toEqual(item.output.sections);

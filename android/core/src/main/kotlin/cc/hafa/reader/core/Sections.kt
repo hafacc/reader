@@ -177,32 +177,48 @@ private fun folderSections(domain: String, paths: List<List<String>>): List<List
     return result
 }
 
+/** The site of [address] without `www.`; empty when it cannot be read. */
+private fun siteOf(address: String): String = address.toHttpUrlOrNull()?.host?.removePrefix("www.") ?: ""
+
+/**
+ * The feed's own site among its articles' sites: the feed's site when an
+ * article is on it, else the site of more than half the articles; empty for
+ * none.
+ */
+private fun homeSite(domains: List<String>, siteUrl: String): String {
+    val feedSite = siteOf(siteUrl)
+    return if (feedSite.isNotEmpty() && feedSite in domains) {
+        feedSite
+    } else {
+        domains.groupingBy { domain -> domain }.eachCount().entries
+            .firstOrNull { (_, count) -> count * 2 > domains.size }?.key ?: ""
+    }
+}
+
 /**
  * Each article's section chips, outermost first, worked out from all the
  * articles of one feed.
  *
- * When the articles' addresses ([sectionAddress]) span more than one site,
- * each article's only section is its site. Otherwise sections come from the
- * folders of the addresses ([articlePlace]): a folder counts only when two
- * articles have it under the same parents, folders every article shares are
- * skipped, and each folder that splits the articles gives a chip, so
+ * The feed's own site is its [siteUrl] when an article is on it, else the
+ * site of more than half the articles. An article elsewhere gets its site as
+ * its only section. Sections of articles on the feed's own site come from the
+ * folders of their addresses ([articlePlace]): a folder counts only when two
+ * of those articles have it under the same parents, folders all of them share
+ * are skipped, and each folder that splits them gives a chip, so
  * `/us/politics/` gives `us` and `us/politics`.
  */
-fun feedSections(entries: List<FilterEntry>): List<List<SectionChip>> {
+fun feedSections(entries: List<FilterEntry>, siteUrl: String = ""): List<List<SectionChip>> {
     val found = entries.map { entry -> placeOf(sectionAddress(entry)) }
-    val domains = found.map { place -> place.domain }.filter { domain -> domain.isNotEmpty() }.toSet()
-    return if (domains.size > 1) {
-        found.map { place -> if (place.domain.isEmpty()) emptyList() else listOf(SectionChip(place.domain, place.domain)) }
-    } else {
-        val domain = domains.firstOrNull() ?: ""
-        val kept = found.withIndex().filter { (_, place) -> place.domain.isNotEmpty() }
-        val chips = folderSections(domain, sharedPaths(kept.map { (_, place) -> place.parts }))
-        val result = MutableList(found.size) { emptyList<SectionChip>() }
-        for ((position, item) in kept.withIndex()) {
-            result[item.index] = chips[position]
-        }
-        result
+    val home = homeSite(found.map { place -> place.domain }.filter { domain -> domain.isNotEmpty() }, siteUrl)
+    val result = found.map { place ->
+        if (place.domain.isEmpty() || place.domain == home) emptyList() else listOf(SectionChip(place.domain, place.domain))
+    }.toMutableList()
+    val kept = found.withIndex().filter { (_, place) -> place.domain.isNotEmpty() && place.domain == home }
+    val chips = folderSections(home, sharedPaths(kept.map { (_, place) -> place.parts }))
+    for ((position, item) in kept.withIndex()) {
+        result[item.index] = chips[position]
     }
+    return result
 }
 
 /** The shorter label, then the first in code-unit order, so every device names a place alike. */
