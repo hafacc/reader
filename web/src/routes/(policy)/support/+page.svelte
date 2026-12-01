@@ -1,10 +1,6 @@
 <script lang="ts">
-  import { siteUrl } from "#lib/config.ts";
+  // the contact page's head names /contact as the canonical address of both
   import Contact from "../contact/+page.svelte";
 </script>
-
-<svelte:head>
-  <link rel="canonical" href="{siteUrl}/contact">
-</svelte:head>
 
 <Contact />

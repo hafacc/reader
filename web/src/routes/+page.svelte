@@ -413,12 +413,8 @@
   }
 </script>
 
+<!-- the title, description and link-preview tags are written into the built page by hooks.server.ts -->
 <svelte:head>
-  <title>Reader</title>
-  <meta
-    name="description"
-    content="A simple local RSS reader with optional sync."
-  >
   <link rel="manifest" href={asset("manifest.webmanifest")}>
 </svelte:head>
 

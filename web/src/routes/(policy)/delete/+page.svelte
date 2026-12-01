@@ -4,6 +4,7 @@
   import { AccountDeletion } from "#lib/account-deletion.svelte.ts";
   import GoogleMark from "#lib/components/google-mark.svelte";
   import Logo from "#lib/components/logo.svelte";
+  import PageHead from "#lib/components/page-head.svelte";
   import { firebaseConfig } from "#lib/config.ts";
   import { copy } from "#lib/copy.ts";
 
@@ -25,10 +26,11 @@
     "inline-flex min-h-11 w-full items-center justify-center gap-2.5 rounded-lg px-5 py-2.5 text-sm font-semibold transition-colors disabled:cursor-default disabled:opacity-60 sm:w-auto";
 </script>
 
-<svelte:head>
-  <title>{copy.deletePageTitle}</title>
-  <meta name="description" content={copy.deleteSignInLine}>
-</svelte:head>
+<PageHead
+  path="delete"
+  title={copy.deletePageTitle}
+  description={copy.deleteSignInLine}
+/>
 
 <h1>{copy.deletePageTitle}</h1>
 
