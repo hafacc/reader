@@ -6,6 +6,8 @@ export const copy = {
   markRead: "Mark as read",
   markUnread: "Mark as unread",
   unread: (count: number): string => `${count} unread`,
+  /** iPhone app only: an unread article in the list, for screen readers. */
+  unreadMark: "Unread",
   addFeed: "Add feed",
   findFeed: "Feed address or topic",
   findHint:
@@ -42,6 +44,8 @@ export const copy = {
   /** A followed feed whose address is plain http, with no https version found. */
   httpFeed: "This feed's address is http, not https, so Reader can't fetch it.",
   importDrop: "Drop an OPML file here, or choose one",
+  /** Android and iPhone apps only: button that picks an OPML file. */
+  importChoose: "Choose an OPML file",
   /** Button that saves the feed list as an OPML file. */
   exportOpml: "Export as OPML",
   importNone: "That file does not list any feeds.",
@@ -115,6 +119,8 @@ export const copy = {
   filters: "Filters",
   /** The article's filter button while any of its sections or topics is turned off, for screen readers. */
   filtersSomeOff: "Filters, some turned off",
+  /** A topic chip that is off in only some of the view's feeds, for screen readers in the iPhone app; browsers say "mixed". */
+  filterMixed: "Off in some feeds",
   filtersHint:
     "Select a section or topic to turn it off. Articles in a turned-off section, or with a turned-off topic, are hidden.",
   nameLabel: "Name",
@@ -152,6 +158,8 @@ export const copy = {
   /** Name of the app, beside the logo. */
   appName: "Reader",
   back: "Back",
+  /** iPhone app only: closes a sheet. */
+  done: "Done",
   /** Said once an article is pulled far enough past its top or end that letting go closes it. */
   releaseToClose: "Release to close",
   /** Said once the list is pulled far enough past its end that letting go refreshes it. */
@@ -163,6 +171,12 @@ export const copy = {
   showFeedsFrom: (view: string): string => `${view}, show feeds`,
   expandSidebar: "Expand sidebar",
   collapseSidebar: "Collapse sidebar",
+  /** What the logo over the iPhone app's feed list does, for screen readers. */
+  goHomeHint: "Goes to All items and checks every feed.",
+  /** A group in the iPhone app's feed list whose feeds show, for screen readers; browsers say it from the markup. */
+  expanded: "Expanded",
+  /** A group in the iPhone app's feed list whose feeds are hidden, for screen readers. */
+  collapsed: "Collapsed",
   /** Heading of the sign-in and sync section in the shortcuts panel. */
   syncHeading: "Sync",
   /** Signed out: one sentence on what signing in does, and that it is optional. */
@@ -197,6 +211,8 @@ export const copy = {
   retentionForever: "Forever",
   /** Shown when sign-in did not work. */
   syncSignInFailed: "Sign-in did not work. Try again.",
+  /** In place of the sign-in explanation in an iPhone app built without sign-in settings. */
+  syncUnavailable: "Sign-in is not set up in this build of Reader.",
   /** Shown when the browser blocked the sign-in window. */
   syncPopupBlocked:
     "The sign-in window was blocked. Allow pop-ups for this site, then try again.",
@@ -256,6 +272,8 @@ export const copy = {
   openOnWeb: "Open on the web",
   /** The contact page's first line, before the email address. */
   contactBody: "Questions, problems or requests about Reader? Write to us at:",
+  /** Copies the support address on the iPhone app's contact page; Android says it in lower case, as TalkBack puts it in a sentence. */
+  contactCopy: "Copy the address",
   /** The contact page's feedback line, before the link to the issues on GitHub. */
   contactFeedback: "Found a bug or have an idea? Share feedback",
   /** The link to the issues on GitHub on the contact page. */
@@ -272,4 +290,11 @@ export const copy = {
   contactPrivacy: "What Reader stores, and where, is in the",
   /** The link to the privacy policy on the contact page. */
   contactPrivacyLink: "privacy policy",
+  /** Title when the iPhone app cannot open what it saved on the device. */
+  storeFailedTitle: "Your feeds could not be loaded",
+  /** Below that title in the iPhone app: nothing was changed, and what to do. */
+  storeFailedBody:
+    "Reader could not open what it saved on this iPhone, so nothing there was changed. Try again, or restart your iPhone if this keeps happening.",
+  /** Button in the iPhone app that tries again to open what it saved. */
+  tryAgain: "Try again",
 };

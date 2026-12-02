@@ -7,7 +7,7 @@ fetches feeds itself and syncs through Firebase.
 
 - **Stack:** SvelteKit 3, Svelte 5, Tailwind 4, Vite 8, bun, Biome, static
   adapter.
-- **Layout:** `web/`, `extension/`, `android/`, `shared/`. Clients share
+- **Layout:** `web/`, `extension/`, `android/`, `apple/` (iPhone), `shared/`. Clients share
   behavior and fixtures, not code. `shared/fixtures` holds JSON every client's
   tests must pass.
 - **Interface:** three panes (sources, article list with thumbnails, reader) on
@@ -23,7 +23,10 @@ fetches feeds itself and syncs through Firebase.
   on the device and merges it with what the account has.
 - **Sync:** Firebase Auth (Google sign-in) plus Firestore. No Cloud Functions.
   The web app loads Firebase only once someone signs in (`web/src/lib/sync/`);
-  Android signs in through Credential Manager (`android/core/.../sync/`). The
+  Android signs in through Credential Manager (`android/core/.../sync/`), the
+  iPhone app through Google's page in the system sign-in sheet (the code flow
+  with PKCE against the project's iOS client, `apple/App/iOS/GoogleSignIn.swift`),
+  both handing Google's id token to Firebase. The
   extension has no Firebase code. Rules and setup steps are in `firebase/`.
 - **Fetching:** the device does it. Web requires the extension (cross-site reads);
   native apps fetch directly.
@@ -452,7 +455,9 @@ decides). Web with the extension closed gets nothing until a device opens.
   punctuation, currency signs, modern Greek and the Cyrillic of Russian,
   Ukrainian, Belarusian, Bulgarian, Serbian and Macedonian (Public Sans has
   Latin only and keeps every glyph). Polytonic Greek, other Cyrillic, and
-  Greek and Cyrillic in Public Sans fall back to the system font.
+  Greek and Cyrillic in Public Sans fall back to the system font. The iPhone
+  app bundles Android's cut files. Its interface is the system font (San
+  Francisco), as iOS's own apps are; the reading font sets the same things.
 - **Speed:** the list draws only the first 60 rows and more as the end nears;
   sorting and the word and topic filters are computed once per change, not per
   toggle. The view's topic and word counts, and the topic order each row
@@ -667,7 +672,8 @@ decides). Web with the extension closed gets nothing until a device opens.
   from it.
 - **Icon:** built on the feed symbol: a navy tile with an orange dot, a white
   inner arc and a light-blue outer arc. Files: `design/icons/logo.svg` (the source; `bun scripts/icons.ts` in
-  `web/` and `bun icons` in `extension/` make the PNGs from it),
+  `web/`, `bun icons` in `extension/` and `apple/Config/make-icons.sh` make the PNGs from it; the
+  iPhone icon has dark and tinted forms on black),
   `web/src/lib/components/logo.svelte`, the Android launcher vectors.
 - **Store build:** `bun pack` in `extension/` builds `reader-extension.zip`
   without the `key` (the store listing's public key) or the localhost entry in the web app's allowed

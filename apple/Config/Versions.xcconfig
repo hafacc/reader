@@ -1,0 +1,5 @@
+// The version the store shows. ios-cut.yml rewrites this line; keep it on one line. Xcode Cloud
+// supplies the build number of each archive it uploads.
+#include "Signing.xcconfig"
+
+MARKETING_VERSION[sdk=iphone*] = 0.1.0

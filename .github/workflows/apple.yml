@@ -1,0 +1,72 @@
+# Test and build the iOS app. Run by build.yml when a change touches apple/ or shared/, and by
+# ios-cut.yml before it releases.
+name: apple
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: commit to test; the caller's own when empty
+        type: string
+        default: ""
+    outputs:
+      sha:
+        description: the commit tested
+        value: ${{ jobs.apple.outputs.sha }}
+
+permissions:
+  contents: read
+
+jobs:
+  apple:
+    outputs:
+      sha: ${{ steps.checkout.outputs.commit }}
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: apple
+    steps:
+      - uses: actions/checkout@v7
+        id: checkout
+        with:
+          ref: ${{ inputs.ref }}
+      # pinned: each xcodegen release writes the project a little differently, so an unpinned
+      # one fails the check below whenever Homebrew moves on
+      - name: install xcodegen
+        env:
+          version: 2.46.0
+          sha256: 4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806
+        run: |
+          curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/$version/xcodegen.zip" -o "$RUNNER_TEMP/xcodegen.zip"
+          echo "$sha256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      # Xcode Cloud builds the committed project, so it must be what project.yml generates
+      - name: check the project matches project.yml
+        run: |
+          xcodegen generate
+          # changed or untracked files alike
+          changed=$(git status --porcelain -- Reader.xcodeproj)
+          if [ -n "$changed" ]; then
+            echo "$changed"
+            echo "::error::Reader.xcodeproj is out of date: run xcodegen generate in apple/ and commit it."
+            exit 1
+          fi
+      - run: swift format lint --recursive --strict App ReaderTests ReaderCore/Sources ReaderCore/Tests ReaderCore/Package.swift
+      - run: swift test
+        working-directory: apple/ReaderCore
+      # an iPhone simulator on the newest iOS runtime the runner has, by id, since names change
+      # with each Xcode; runtime keys end in the version, as in ...SimRuntime.iOS-26-2
+      - name: pick a simulator
+        id: simulator
+        run: |
+          id=$(xcrun simctl list devices available --json |
+            jq -r '[.devices | to_entries[] | select(.key | contains("SimRuntime.iOS-"))
+              | (.key | capture("iOS-(?<v>[0-9-]+)$").v | split("-") | map(tonumber)) as $version
+              | .value[] | select(.name | startswith("iPhone")) | {version: $version, udid}]
+              | sort_by(.version) | last | .udid')
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      # the team's signing certificate isn't on the runner, and the tests don't need it
+      - env:
+          simulator: ${{ steps.simulator.outputs.id }}
+        run: xcodebuild test -project Reader.xcodeproj -scheme Reader -destination "id=$simulator" CODE_SIGNING_ALLOWED=NO
