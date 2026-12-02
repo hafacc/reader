@@ -1,17 +1,21 @@
-# Cut a release of the Android app and publish main's web app in one go, for changes that
-# reach both. Each is its own workflow, which tests itself.
+# Cut releases of the Android and iOS apps and publish main's web app in one go, for changes
+# that reach more than one. Each is its own workflow, which tests itself.
 name: cut
 
 on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Android semver bump
+        description: semver bump of each app cut
         type: choice
         options: [patch, minor, major]
         default: patch
       android:
         description: Android app
+        type: boolean
+        default: true
+      ios:
+        description: iOS app
         type: boolean
         default: true
       web:
@@ -31,6 +35,18 @@ jobs:
       contents: write # push the bump + tag
       actions: write # start the publish
       pull-requests: read # build.yml asks for it; unused here
+
+  ios:
+    # after android, which moves main: run together, whichever pushed second was refused. ios-cut
+    # tests main's tip as it starts, so it builds on android's bump
+    needs: android
+    if: ${{ !cancelled() && inputs.ios && (needs.android.result == 'success' || needs.android.result == 'skipped') }}
+    uses: ./.github/workflows/ios-cut.yml
+    with:
+      bump: ${{ inputs.bump }}
+    permissions:
+      contents: write # push the bump + tag
+      checks: read # see that Xcode Cloud started
 
   web:
     if: inputs.web

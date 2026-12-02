@@ -21,3 +21,10 @@ updates:
       interval: monthly
     cooldown:
       default-days: 7
+
+  - package-ecosystem: swift
+    directory: /apple/ReaderCore
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7

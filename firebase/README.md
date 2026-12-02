@@ -2,8 +2,9 @@
 
 The web app syncs through Firebase Auth (Google sign-in) and Firestore. The
 project `hafa-reader` exists, with its settings committed in
-`web/src/lib/config.ts` and the Android app's `SyncConfig.kt`, `reader.hafa.cc`
-among its authorized domains, and the rules and indexes deployed. Still to do:
+`web/src/lib/config.ts`, the Android app's `SyncConfig.kt` and the iPhone app's
+`SyncConfig.swift`, `reader.hafa.cc` among its authorized domains, and the rules
+and indexes deployed. Still to do:
 
 - App Check (step 9).
 - Budget alerts (step 10).
@@ -32,6 +33,10 @@ The steps below are also how to set the project up again.
    **Android:** add the Android app, its SHA-1 keys (upload, Play app signing
    and debug) and the web client id Google sign-in uses, as described under
    Sync in `android/README.md`.
+
+   **iPhone:** add the Apple app `cc.hafa.reader` and copy its ids into
+   `apple/App/Shared/Sync/SyncConfig.swift`, as described under Sync setup in
+   `apple/README.md`.
 7. **Deploy the rules** from the repository root, where `firebase.json` is:
 
    ```sh
@@ -46,7 +51,8 @@ The steps below are also how to set the project up again.
    with `{ text }` passes only when `hash` is the lower-case hex SHA-256 of the
    text, and reading or writing another user's `users/{uid}` fails.
 9. **App Check:** App Check, register the web app with reCAPTCHA
-   Enterprise and the Android app with Play Integrity, then enforce it for
+   Enterprise, the Android app with Play Integrity and the iPhone app with App
+   Attest, then enforce it for
    Firestore. Enforcing it while an app does not initialize App Check blocks
    that app's sync.
 10. **Billing:** in Google Cloud Billing, Budgets and alerts, create a budget

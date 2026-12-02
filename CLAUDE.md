@@ -16,6 +16,12 @@ algorithm are in `PLAN.md`; read it before changing behavior.
   of `shared/src` and the web's sync) + `:app`. Works on its own; Google
   sign-in turns on sync (Firebase settings in `SyncConfig.kt`, steps in
   `android/README.md`).
+- `apple/` — the iPhone app: SwiftUI, iOS 26, XcodeGen (`project.yml`; the
+  generated `Reader.xcodeproj` is committed, since Xcode Cloud builds it).
+  `ReaderCore/` is a Swift package of ports of Android's `:core`, tested
+  against `shared/fixtures`. Works on its own; Google sign-in turns on sync
+  (settings in `App/Shared/Sync/SyncConfig.swift`, steps in `apple/README.md`).
+  See `apple/CLAUDE.md`.
 - `shared/` — TypeScript the web app and extension import directly, and
   fixtures every client's tests read. Install it first: its dependencies
   resolve from `shared/node_modules`.
@@ -27,17 +33,19 @@ algorithm are in `PLAN.md`; read it before changing behavior.
 ## Conventions
 
 - Public config (extension id, store page, Firebase web config) is committed
-  in `web/src/lib/config.ts`, and Android's Firebase config in
-  `android/app/.../sync/SyncConfig.kt`. No environment variables, no `.env`
+  in `web/src/lib/config.ts`, Android's Firebase config in
+  `android/app/.../sync/SyncConfig.kt` and the iPhone app's in
+  `apple/App/Shared/Sync/SyncConfig.swift`. No environment variables, no `.env`
   files.
 - User-facing wording lives in `web/src/lib/copy.ts`.
-- The phone web app and the Android app stay at parity: a behavior change to
-  one goes to the other in the same pass.
+- The phone web app, the Android app and the iPhone app stay at parity: a
+  behavior change to one goes to the others in the same pass. The iPhone app
+  follows iOS's own patterns and controls where Android follows Material's.
 - The privacy policy and terms (`shared/policy/`, shown by the web pages and
-  the Android app) must stay true:
+  the Android and iPhone apps) must stay true:
   update them when what is fetched, stored or synced changes.
 - Lint treats warnings as errors everywhere (`bun lint`, Android lint and
-  Kotlin).
+  Kotlin, Swift with `swift format lint --strict` in `apple/`).
 
 ## Gotchas
 
