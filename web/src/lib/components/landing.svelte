@@ -5,6 +5,7 @@ without it, or a crawler, reads.
 <script lang="ts">
   import { copy } from "#lib/copy.ts";
   import { siteDescription } from "#lib/site.ts";
+  import BetaSteps from "./beta-steps.svelte";
 </script>
 
 <noscript>
@@ -15,7 +16,14 @@ without it, or a crawler, reads.
     <p>
       <a href="/privacy">{copy.privacy}</a> ·
       <a href="/terms">{copy.terms}</a> ·
-      <a href="/contact">{copy.contact}</a>
+      <a href="/contact">{copy.contact}</a> ·
+      <a href="/#beta">{copy.joinBeta}</a>
     </p>
+    <section id="beta">
+      <h2>{copy.betaTitle}</h2>
+      <p>{copy.betaIntro}</p>
+      <BetaSteps />
+      <p>{copy.betaAnywhere}</p>
+    </section>
   </main>
 </noscript>

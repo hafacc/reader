@@ -24,9 +24,12 @@ export const sourceUrl = "https://github.com/hafacc/reader";
 export const chromeWebStoreUrl =
   "https://chromewebstore.google.com/detail/ehmpednijaggcbpmjldkdookepbjindc";
 
-/** The Android app's Google Play listing page, where Android browsers are sent. */
-export const playStoreUrl =
-  "https://play.google.com/store/apps/details?id=cc.hafa.reader";
+/** The Google Group whose members can test every hafa Android app. */
+export const betaGroupUrl = "https://groups.google.com/g/hafa-beta";
+
+/** The Android app's Google Play testing page, where a group member becomes a tester. */
+export const playTestingUrl =
+  "https://play.google.com/apps/testing/cc.hafa.reader";
 
 /** What the Firebase SDK needs to reach a project. */
 export interface FirebaseSettings {
