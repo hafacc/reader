@@ -492,7 +492,7 @@ function parseAtomEntry(entry: Node, base: string): FeedEntry {
     title: shownTitle || link,
     url: link,
     published,
-    author: author ? displayText(author.name) : "",
+    author: author === undefined ? "" : displayText(author.name),
     imageUrl: leadImage(mediaImages(entry, base), html, base),
     summary: plainText(text(entry.summary)) || media.summary,
     ...categoryNames(list(entry.category), "@_scheme"),
@@ -529,7 +529,7 @@ function parseJsonFeed(source: Node, base: string): ParsedFeed {
       title: title || url,
       url,
       published,
-      author: authors[0] ? text(authors[0].name) : "",
+      author: authors[0] === undefined ? "" : text(authors[0].name),
       imageUrl: leadImage(
         [
           {

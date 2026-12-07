@@ -156,9 +156,11 @@ input,
 }
 
 /* a row of filter chips scrolls sideways with no scrollbar; filter-rows.svelte marks where more chips lie past its ends */
-/* biome-ignore lint/nursery/noUnusedClasses: set by filter-rows.svelte */
-.chip-row {
-  overscroll-behavior-x: contain;
+@supports (overscroll-behavior-x: contain) {
+  /* biome-ignore lint/nursery/noUnusedClasses: set by filter-rows.svelte */
+  .chip-row {
+    overscroll-behavior-x: contain;
+  }
 }
 
 @supports (scrollbar-width: none) {
