@@ -17,7 +17,9 @@ fun signingSetting(name: String): String? =
 
 android {
     namespace = "cc.hafa.reader"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "cc.hafa.reader"
@@ -60,7 +62,7 @@ android {
     }
     sourceSets {
         // The policies, written once for the web and the app.
-        getByName("main").assets.srcDir("../../shared/policy")
+        getByName("main").assets.directories.add("../../shared/policy")
     }
     lint {
         warningsAsErrors = true

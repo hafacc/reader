@@ -424,7 +424,6 @@ private fun SignInPrompt(onSignIn: () -> Unit) {
 private fun HitRow(hit: FeedHit, enabled: Boolean, onClick: () -> Unit) {
     val colors = ReaderTheme.colors
     ListItem(
-        headlineContent = { Text(hit.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (hit.description.isNotEmpty()) {
@@ -440,7 +439,9 @@ private fun HitRow(hit: FeedHit, enabled: Boolean, onClick: () -> Unit) {
         leadingContent = { SiteIcon(hit.icon.ifEmpty { faviconFor(hit.url) }, hit.title, size = 24.dp) },
         modifier = Modifier.clickable(enabled = enabled, onClick = onClick),
         colors = ListItemDefaults.colors(containerColor = colors.page, supportingColor = colors.muted),
-    )
+    ) {
+        Text(hit.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 /** A 2dp dashed border, as the web's drop area has. */
