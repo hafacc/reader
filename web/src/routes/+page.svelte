@@ -3,9 +3,12 @@
   import Menu from "@lucide/svelte/icons/menu";
   import { onMount, untrack } from "svelte";
   import { fade, fly } from "svelte/transition";
+  import { BETA_HASH, openBeta } from "#lib/beta.svelte.ts";
   import AddFeed from "#lib/components/add-feed.svelte";
   import AddPane from "#lib/components/add-pane.svelte";
+  import AndroidBeta from "#lib/components/android-beta.svelte";
   import Article from "#lib/components/article.svelte";
+  import BetaDialog from "#lib/components/beta-dialog.svelte";
   import EntryList from "#lib/components/entry-list.svelte";
   import InfoPane from "#lib/components/info-pane.svelte";
   import InstallExtension from "#lib/components/install-extension.svelte";
@@ -16,7 +19,6 @@
   import ShortcutsPane from "#lib/components/shortcuts-pane.svelte";
   import Sidebar from "#lib/components/sidebar.svelte";
   import SyncStatus from "#lib/components/sync-status.svelte";
-  import { playStoreUrl } from "#lib/config.ts";
   import { copy } from "#lib/copy.ts";
   import { firstRun } from "#lib/first-run.ts";
   import { isEdgeSwipe, type Point } from "#lib/gestures.ts";
@@ -66,14 +68,20 @@
     compact = isCompact();
     ready = true;
     platform = detectPlatform(navigator.userAgent, navigator.maxTouchPoints);
+    openBetaFromHash();
     let stop: (() => void) | undefined;
-    if (platform === "android") {
-      location.replace(playStoreUrl);
-    } else if (platform === "desktop") {
+    if (platform === "desktop") {
       stop = watchExtension();
     }
     return stop;
   });
+
+  /** Show the Android beta steps when the address ends in `#beta`, as hafa.cc links here. */
+  function openBetaFromHash(): void {
+    if (location.hash === BETA_HASH) {
+      openBeta();
+    }
+  }
 
   /** Start the reader and keep picking up what the extension finds; returns how to stop. */
   function watchExtension(): () => void {
@@ -418,10 +426,18 @@
   <link rel="manifest" href={asset("manifest.webmanifest")}>
 </svelte:head>
 
-<svelte:window onkeydown={onKeydown} onresize={onResize} />
+<svelte:window
+  onkeydown={onKeydown}
+  onresize={onResize}
+  onhashchange={openBetaFromHash}
+/>
+
+<BetaDialog />
 
 {#if platform === "ios"}
   <IosUnavailable />
+{:else if platform === "android"}
+  <AndroidBeta />
 {:else if !reader.checked}
   <main class="h-full"></main>
 {:else if !reader.extension.version}
@@ -574,7 +590,7 @@
   {/if}
 {/if}
 
-{#if platform !== "ios" && reader.gateBlocks}
+{#if platform === "desktop" && reader.gateBlocks}
   <!-- opaque, so nothing half loaded shows; the logo appears only once loading is slow -->
   <div
     class="bg-page fixed inset-0 z-35 grid place-items-center"

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { openBeta } from "#lib/beta.svelte.ts";
   import { chromeWebStoreUrl } from "#lib/config.ts";
   import { copy } from "#lib/copy.ts";
 </script>
@@ -17,5 +18,11 @@
     >
       {copy.installExtension}
     </a>
+    <p class="text-muted text-sm">
+      {copy.onAndroid}
+      <button type="button" class="text-accent underline" onclick={openBeta}>
+        {copy.joinBeta}
+      </button>
+    </p>
   </div>
 </main>

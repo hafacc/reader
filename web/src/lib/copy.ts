@@ -62,6 +62,28 @@ export const copy = {
   iosTitle: "Reader is not on iPhone or iPad yet",
   iosBody:
     "For now it works on Android and on a computer with Chrome, where its browser extension fetches your feeds.",
+  /** Shown to Android browsers, which can't run the extension. */
+  androidTitle: "Reader for Android is in beta",
+  androidBody:
+    "The web app needs a browser extension that Android can't run. The Android app is in testing on Google Play, and anyone can join.",
+  /** Said before the beta button under the extension's install button. */
+  onAndroid: "On Android?",
+  /** Button and link that show how to join the Android beta. */
+  joinBeta: "Join the Android beta",
+  /** The beta steps' heading. */
+  betaTitle: "Join the Reader Android beta",
+  betaIntro: "The Android app is in testing on Google Play. Anyone can join:",
+  /** The beta's first step, around its link to the Google Group. */
+  betaGroupBefore: "Join the",
+  betaGroupLink: "hafa-beta Google Group",
+  betaGroupAfter:
+    "with the Google account you use on Google Play. One group covers every hafa app; you still choose which to install.",
+  /** The beta's second step, around its link to the testing page. */
+  betaTestBefore: "Open",
+  betaTestLink: "Reader's testing page",
+  betaTestAfter:
+    "on Google Play, tap Become a tester, then install from the Google Play link on that page.",
+  betaAnywhere: "Both steps work from a phone or a computer.",
   noEntries: "Nothing here",
   refreshButton: "Refresh",
   /** Said by the dot on the logo when feeds are overdue for a check. */
