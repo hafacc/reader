@@ -172,7 +172,7 @@ test("a waited-for check that runs out of time stops being waited for and is sav
     request(feed, { foreground: true, timeoutMs: 8000 }),
   ]);
   let stored = false;
-  handle?.stored.then(() => {
+  void handle?.stored.then(() => {
     stored = true;
   });
   await answer("slow", undefined);
@@ -227,7 +227,7 @@ test("a refresh that joins a running check stops waiting after its own time", as
     request(feed, { foreground: true, timeoutMs: 8000 }),
   ]);
   let settled = false;
-  joined?.settled.then(() => {
+  void joined?.settled.then(() => {
     settled = true;
   });
   await advance(7999);
