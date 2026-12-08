@@ -337,11 +337,11 @@
     <button
       type="button"
       class="grid size-12 place-items-center rounded-md md:size-8 hover:bg-side {reader.unreadOnly
-        ? "text-accent"
-        : "text-muted"}"
-      aria-label={copy.unreadOnly}
-      aria-pressed={reader.unreadOnly}
-      title={copy.unreadOnly}
+        ? "text-muted"
+        : "text-accent"}"
+      aria-label={copy.showRead}
+      aria-pressed={!reader.unreadOnly}
+      title={copy.showRead}
       onclick={() => reader.setUnreadOnly(!reader.unreadOnly)}
     >
       {#if reader.unreadOnly}
