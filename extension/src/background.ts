@@ -24,7 +24,10 @@ import {
   type CheckHandle,
   type CheckRequest,
   createCheckQueue,
+  FETCH_TIMEOUT_MS,
   type FinishedCheck,
+  FOREGROUND_TIMEOUT_MS,
+  SAVE_INTERVAL_MS,
 } from "../../shared/src/queue.ts";
 import {
   hintFromHeaders,
@@ -37,17 +40,12 @@ import {
 const DUE_ALARM = "due";
 // Minutes between those wakes.
 const DUE_CHECK_MINUTES = 5;
-// Time a fetch gets when no refresh is waiting for it.
-const FETCH_TIMEOUT_MS = 20_000;
-// A refresh waits this long for a feed it needs; a slower one is retried in the background.
-const FOREGROUND_TIMEOUT_MS = 8000;
 // Most requests open at once in all.
 const PULL_CONCURRENCY = 8;
 // Most requests open at once to one host.
 const HOST_CONCURRENCY = 2;
-// Background results are saved once this many are waiting, or this long after the last save.
+// Background results are saved once this many are waiting, or `SAVE_INTERVAL_MS` after the last save.
 const SAVE_BATCH = 16;
-const SAVE_INTERVAL_MS = 5000;
 // Chrome stops an idle service worker after 30 seconds; an API call resets that.
 const KEEP_ALIVE_MS = 20_000;
 // Characters of JSON one drain hands over, well under Chrome's 64 MiB message limit.

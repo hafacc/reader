@@ -1,5 +1,18 @@
 import type { CheckResult, ScheduledFeed } from "./check.ts";
 
+/** Time a fetch gets when no refresh is waiting for it. */
+export const FETCH_TIMEOUT_MS = 20_000;
+/** Time a refresh waits for a feed it needs; a slower one is retried in the background. */
+export const FOREGROUND_TIMEOUT_MS = 8000;
+/** Longest time a finished background check waits to be saved. */
+export const SAVE_INTERVAL_MS = 5000;
+/**
+ * Longest time after a refresh ends until its late retries are saved: a feed
+ * the refresh found slow is retried at once with `FETCH_TIMEOUT_MS`, and its
+ * result waits at most `SAVE_INTERVAL_MS` to be saved.
+ */
+export const LATE_RETRY_MS = FETCH_TIMEOUT_MS + SAVE_INTERVAL_MS;
+
 /** One feed a caller wants checked. */
 export interface CheckRequest {
   /** The feed as stored when it was asked for. */
@@ -44,7 +57,7 @@ export interface QueueHost {
   setTimer: (callback: () => void, delayMs: number) => void;
   /** Milliseconds since the epoch. */
   now: () => number;
-  /** Told whether anything is queued, running or unsaved, after each change. */
+  /** Told whether anything is queued, running, unsaved or being saved, after each change. */
   onBusy: (busy: boolean) => void;
 }
 
@@ -69,7 +82,7 @@ export interface CheckQueue {
    * running or unsaved, and return each one's handle in order.
    */
   enqueue: (requests: CheckRequest[]) => CheckHandle[];
-  /** Whether anything is queued, running or unsaved. */
+  /** Whether anything is queued, running, unsaved or being saved. */
   busy: () => boolean;
 }
 
@@ -124,11 +137,15 @@ export function createCheckQueue(
   const checking = new Map<string, QueuedCheck>();
   const activeByHost = new Map<string, number>();
   let unsaved: { check: QueuedCheck; result: CheckResult }[] = [];
+  /** Batches handed to `host.save` that have not finished. */
+  let saving = 0;
   let lastSave = 0;
   let saveTimerArmed = false;
 
   function busy(): boolean {
-    return queued.length > 0 || inFlight.size > 0 || unsaved.length > 0;
+    return (
+      queued.length > 0 || inFlight.size > 0 || unsaved.length > 0 || saving > 0
+    );
   }
 
   function release(check: QueuedCheck): void {
@@ -152,10 +169,12 @@ export function createCheckQueue(
   }
 
   function store(batch: { check: QueuedCheck; result: CheckResult }[]): void {
+    saving += 1;
     host
       .save(batch.map(({ check, result }) => ({ feed: check.feed, result })))
       .catch(() => undefined)
       .finally(() => {
+        saving -= 1;
         for (const { check } of batch) {
           release(check);
         }

@@ -229,6 +229,13 @@ class ReaderModel(
     // Loads the open article's body, then its neighbors'; replaced on each open and close.
     @Volatile
     private var openJob: Job? = null
+    // Checks the refreshes under way queued, guarded by itself; the last to end waits for them all.
+    private val refreshChecks = mutableListOf<QueuedCheck>()
+
+    // Waits for the checks of the refreshes that ended last, then clears ReaderState.refreshSettled.
+    @Volatile
+    private var refreshHold: Job? = null
+
     // Guards syncSink and earlyChanges, and keeps changes in the order they were made.
     private val syncLock = Any()
 
@@ -392,6 +399,7 @@ class ReaderModel(
                     showFiltered = false,
                     heldEntries = current.heldEntries?.let { current.entryIds() },
                     frozenList = null,
+                    refreshSettled = false,
                 )
             }
         }
@@ -401,7 +409,12 @@ class ReaderModel(
     /** List the articles the filters hide too, or hide them again. */
     fun setShowFiltered(next: Boolean) {
         update { current ->
-            current.copy(showFiltered = next, heldEntries = current.heldEntries?.let { current.entryIds() }, frozenList = null)
+            current.copy(
+                showFiltered = next,
+                heldEntries = current.heldEntries?.let { current.entryIds() },
+                frozenList = null,
+                refreshSettled = false,
+            )
         }
     }
 
@@ -415,6 +428,7 @@ class ReaderModel(
                 heldEntries = current.heldEntries?.let { current.entryIds() },
                 heldFeeds = current.heldFeeds?.let { current.feedIds() },
                 frozenList = null,
+                refreshSettled = false,
             )
         }
         if (next && entryById(state.value.currentId)?.read == true) {
@@ -430,7 +444,7 @@ class ReaderModel(
      * worked out again.
      */
     fun settle() {
-        update { current -> current.settled() }
+        update { current -> current.settled().copy(refreshSettled = false) }
     }
 
     /**
@@ -438,7 +452,7 @@ class ReaderModel(
      * read articles: ones read elsewhere while it was up were never seen.
      */
     fun letIn() {
-        update { current -> current.settled().copy(pinned = emptySet()) }
+        update { current -> current.settled().copy(pinned = emptySet(), refreshSettled = false) }
     }
 
     /** This state with everything that has arrived let into the lists and the sidebar's order worked out again. */
@@ -456,7 +470,8 @@ class ReaderModel(
      * [next], which adds what arrived in the background to [current], with the
      * lists held: a feed the sidebar does not list now stays out until it is
      * next settled, so what arrives adds no rows, while a list or sidebar that
-     * showed nothing takes it in, since no row can move.
+     * showed nothing takes it in, since no row can move; a list a refresh
+     * settled last holds even then (see [ReaderState.refreshSettled]).
      */
     private fun heldArrival(current: ReaderState, next: ReaderState): ReaderState {
         val listShowed = viewOf(current).visible.isNotEmpty()
@@ -464,7 +479,7 @@ class ReaderModel(
         val listedNow = current.feeds.filter { feed -> feedListed(current, unread, feed) }
         val sidebarEmpty = listedNow.isEmpty()
         return next.copy(
-            heldEntries = if (current.heldEntries != null && !listShowed) next.entryIds() else next.heldEntries,
+            heldEntries = if (current.heldEntries != null && !listShowed && !current.refreshSettled) next.entryIds() else next.heldEntries,
             heldFeeds = if (current.heldFeeds == null) {
                 null
             } else if (sidebarEmpty) {
@@ -482,6 +497,7 @@ class ReaderModel(
             current.copy(
                 heldEntries = current.heldEntries?.let { current.entryIds() },
                 heldFeeds = current.heldFeeds?.let { held -> held + feedId },
+                refreshSettled = false,
             )
         }
     }
@@ -838,6 +854,8 @@ class ReaderModel(
      * [ReaderState.frozenList]) until the last refresh under way ends, when
      * the lists take in everything that arrived and drop read articles, the
      * sidebar order is worked out again and the list goes back to its top.
+     * What the checks it did not wait for bring after that, even into an
+     * empty list, waits for the list to be next settled.
      */
     suspend fun refresh(feedIds: List<String> = emptyList()) {
         load()
@@ -856,7 +874,7 @@ class ReaderModel(
         }
         val started = clock()
         try {
-            checkNow(feedIds)
+            checkNow(feedIds, forRefresh = true)
         } finally {
             try {
                 val remaining = minRefreshMillis - (clock() - started)
@@ -864,20 +882,42 @@ class ReaderModel(
                     delay(remaining)
                 }
             } finally {
+                var ended: Int? = null
                 update { current ->
                     val left = current.refreshCount - 1
                     if (left > 0) {
+                        ended = null
                         current.copy(refreshCount = left)
                     } else {
+                        ended = current.refreshesEnded + 1
                         current.settled().copy(
                             refreshCount = 0,
                             // the list goes back to its top, so read articles go with what it held
                             pinned = emptySet(),
                             frozenList = null,
                             refreshesEnded = current.refreshesEnded + 1,
+                            refreshSettled = true,
                         )
                     }
                 }
+                ended?.let(::releaseWhenChecked)
+            }
+        }
+    }
+
+    /**
+     * Once every check the refreshes queued is saved, let an empty list take
+     * in what arrives again, unless a later refresh has ended since [ended];
+     * what the list held meanwhile stays held.
+     */
+    private fun releaseWhenChecked(ended: Int) {
+        val checks = synchronized(refreshChecks) {
+            refreshChecks.toList().also { refreshChecks.clear() }
+        }
+        refreshHold = scope.launch {
+            checks.forEach { check -> check.stored.await() }
+            update { current ->
+                if (current.refreshSettled && current.refreshesEnded == ended) current.copy(refreshSettled = false) else current
             }
         }
     }
@@ -885,8 +925,9 @@ class ReaderModel(
     /**
      * Check feeds now (every feed when [feedIds] is empty) and wait for the
      * first ones (see [planRefresh]), showing nothing while they are checked.
+     * With [forRefresh], the list the refresh settles holds until they are all saved.
      */
-    private suspend fun checkNow(feedIds: List<String>) {
+    private suspend fun checkNow(feedIds: List<String>, forRefresh: Boolean = false) {
         val now = clock()
         // a plain http feed is never fetched; its https address is tried apart from the schedule
         val chosen = state.value.feeds.filter { feed -> (feedIds.isEmpty() || feed.id in feedIds) && !isPlainHttp(feed.url) }
@@ -905,6 +946,9 @@ class ReaderModel(
             }
         }
         val checks = queue.enqueue(requests)
+        if (forRefresh) {
+            synchronized(refreshChecks) { refreshChecks.addAll(checks.map { (check, _) -> check }) }
+        }
         checks.filter { (_, request) -> request.foreground }.forEach { (check, _) -> check.settled.await() }
         if (queue.busy()) {
             onBackgroundWork()
@@ -985,9 +1029,13 @@ class ReaderModel(
                 CheckRequest(feed.id, refreshProbability(feed.schedule, now), foreground = false, timeoutMs = FETCH_TIMEOUT_MS)
             }
 
-    /** Wait until every queued check, including those a refresh left to the background, is saved. */
+    /**
+     * Wait until every queued check, including those a refresh left to the
+     * background, is saved, and an empty list takes in what arrives again.
+     */
     suspend fun awaitChecks() {
         queue.awaitIdle()
+        refreshHold?.join()
     }
 
     /**
@@ -1453,6 +1501,7 @@ class ReaderModel(
                 heldEntries = null,
                 heldFeeds = null,
                 frozenList = null,
+                refreshSettled = false,
             )
         }
         persist { store.clear() }

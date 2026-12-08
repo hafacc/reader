@@ -26,7 +26,12 @@
   import { shortcutKey } from "#lib/keys.ts";
   import { isNarrow, NARROW_WIDTH } from "#lib/layout.ts";
   import { detectPlatform, type Platform } from "#lib/platform.ts";
-  import { logFailure, Reader, viewKey } from "#lib/reader.svelte.ts";
+  import {
+    COLLECT_MS,
+    logFailure,
+    Reader,
+    viewKey,
+  } from "#lib/reader.svelte.ts";
   import { applyReadingFont } from "#lib/reading-font.ts";
   import type { InfoPage, Place } from "#lib/types.ts";
   import { goto } from "$app/navigation";
@@ -35,8 +40,7 @@
 
   // narrower than this, the sidebar stays an icon strip (opening over the list on hover) so the article keeps room
   const FULL_WIDTH = 1100;
-  // how often to pick up what the extension found, and the slowest while the tab is hidden
-  const DUE_CHECK_MS = 3000;
+  // how often to pick up what the extension found while the tab is hidden
   const HIDDEN_CHECK_MS = 60_000;
   // how long after g the second key of a go-to shortcut is awaited
   const GO_MS = 1200;
@@ -104,7 +108,7 @@
       if (!document.hidden || Date.now() - lastCheck >= HIDDEN_CHECK_MS) {
         check();
       }
-    }, DUE_CHECK_MS);
+    }, COLLECT_MS);
     document.addEventListener("visibilitychange", onVisibility);
     // coming back from another window, as after installing the extension there, looks again at once
     window.addEventListener("focus", check);
