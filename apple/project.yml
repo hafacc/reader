@@ -1,0 +1,107 @@
+# Xcode project spec (generated with `xcodegen generate --use-cache`; commit Reader.xcodeproj with
+# it, since Xcode Cloud builds the committed project).
+#
+# One app target, Reader, built for iPhone only for now. App/Shared compiles for every destination,
+# App/iOS only for iOS, so a macOS or iPad destination can be added later.
+#
+# The fonts (Android's cut of Literata and Public Sans) and the policies (shared/policy) are the
+# repo's own files, referenced from outside apple/ rather than copied.
+
+name: Reader
+
+options:
+  bundleIdPrefix: cc.hafa
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+
+# Config/Versions.xcconfig holds MARKETING_VERSION and includes Signing.xcconfig (the team); keep
+# those out of the settings below, which would override them.
+configFiles:
+  Debug: Config/Versions.xcconfig
+  Release: Config/Versions.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+
+packages:
+  ReaderCore:
+    path: ReaderCore
+  Firebase:
+    url: https://github.com/firebase/firebase-ios-sdk
+    from: 13.0.0
+
+targets:
+  Reader:
+    type: application
+    platform: auto
+    supportedDestinations: [iOS]
+    sources:
+      - path: App/Shared
+      - path: App/iOS
+        destinationFilters: [iOS]
+      - path: App/Resources
+      - path: Config/Info-iOS.plist
+        buildPhase: none
+      - path: ../android/app/src/main/res/font/literata.ttf
+        buildPhase: resources
+      - path: ../android/app/src/main/res/font/literata_italic.ttf
+        buildPhase: resources
+      - path: ../android/app/src/main/res/font/public_sans.ttf
+        buildPhase: resources
+      - path: ../android/app/src/main/res/font/public_sans_italic.ttf
+        buildPhase: resources
+      - path: ../shared/policy/privacy.html
+        buildPhase: resources
+      - path: ../shared/policy/terms.html
+        buildPhase: resources
+    dependencies:
+      - package: ReaderCore
+        product: ReaderCore
+      - package: Firebase
+        product: FirebaseAuth
+      - package: Firebase
+        product: FirebaseFirestore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cc.hafa.reader
+        PRODUCT_NAME: Reader
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE[sdk=iphone*]: Config/Info-iOS.plist
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+  # The app's own tests, run inside it: the SQLite store and the glue between the model and views.
+  ReaderTests:
+    type: bundle.unit-test
+    platform: auto
+    supportedDestinations: [iOS]
+    sources:
+      - path: ReaderTests
+    dependencies:
+      - target: Reader
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cc.hafa.reader.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+
+schemes:
+  Reader:
+    build:
+      targets:
+        Reader: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - ReaderTests
+    archive:
+      config: Release
