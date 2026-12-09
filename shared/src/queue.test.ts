@@ -244,3 +244,30 @@ test("the queue says when it is busy and when it is done", async () => {
   expect(queue.busy()).toBe(false);
   expect(busy.at(-1)).toBe(false);
 });
+
+test("the queue stays busy until a save has finished", async () => {
+  const save = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<CheckResult | undefined>();
+  const busy: boolean[] = [];
+  const queue = createCheckQueue(
+    {
+      check: () => answer.promise,
+      save: () => save.promise,
+      setTimer: () => undefined,
+      now: () => 0,
+      onBusy: (value) => {
+        busy.push(value);
+      },
+    },
+    LIMITS,
+  );
+  queue.enqueue([request(scheduled("a"))]);
+  answer.resolve(done(scheduled("a")));
+  await settle();
+  expect(queue.busy()).toBe(true);
+  expect(busy.at(-1)).toBe(true);
+  save.resolve();
+  await settle();
+  expect(queue.busy()).toBe(false);
+  expect(busy.at(-1)).toBe(false);
+});

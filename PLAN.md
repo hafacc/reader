@@ -504,7 +504,22 @@ decides). Web with the extension closed gets nothing until a device opens.
   the view changes, as one read here does; read articles go when the loading
   screen lets the person in and when a refresh ends, before the list is seen
   again. A list or sidebar that shows
-  nothing takes in what arrives, since no row can move; a feed the person adds
+  nothing takes in what arrives, since no row can move, except a list that a
+  refresh the person asked for settled last: what that refresh did not wait
+  for (feeds left to the background, slow ones tried again) lands after it
+  ends and waits like the rest, as do articles that arrive from the account
+  meanwhile, so nothing appears after the turning marker stops. Once those
+  checks are all done (on the web, at the first pickup where the extension
+  says it is checking nothing, or once it is gone, after several missed pings
+  in a row, not one; a pickup that fails partway says nothing of what it is
+  checking; since its own scheduled checks could keep it busy for good, the
+  hold ends anyway after `LATE_RETRY_MS`, 3 seconds for the next pickup and
+  3 minutes, plus a second for each feed the refresh checked), an empty list
+  takes in what arrives again. What it held stays out when the hold ends:
+  it comes in when the view changes, unread only or show filtered is
+  switched, the next refresh ends, or something new arrives and the empty
+  list takes it in along with them. A refresh ends without waiting for slow
+  feeds, and nothing pops in once it has. A feed the person adds
   shows at once. Unread counts still change as marks and articles arrive.
 - **Refresh dot:** a small accent dot on the sidebar logo and on the logo in the
   phone list's bottom bar ("Some feeds are due for a check") says a refresh would help: a feed's

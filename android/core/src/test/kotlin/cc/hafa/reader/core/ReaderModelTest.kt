@@ -504,6 +504,72 @@ class ReaderModelTest {
     }
 
     @Test
+    fun `an empty list takes in nothing a refresh brings after it ends`() = runTest {
+        val model = model()
+        val address = "https://a.example/feed"
+        model.addWithItems(address, "one")
+        model.markAllRead()
+        model.select(Selection.Starred)
+        model.select(Selection.All)
+        model.letIn()
+        // too slow for the refresh's short time, so it is checked again in the background after the refresh ends
+        fetcher.slow.add(address)
+        fetcher.answers[address] = FetchOutcome(status = 200, text = rss("A", "one", "late"))
+        model.refresh()
+        assertEquals(emptyList(), model.titles())
+        model.awaitChecks()
+        assertTrue(model.state.value.entries.any { entry -> entry.title == "late" })
+        assertEquals(emptyList(), model.titles())
+        model.select(Selection.Starred)
+        model.select(Selection.All)
+        assertEquals(listOf("late"), model.titles())
+    }
+
+    @Test
+    fun `after the refresh's late feeds are done, an empty list takes in a later check again`() = runTest {
+        val model = model()
+        val address = "https://a.example/feed"
+        model.addWithItems(address, "one")
+        model.markAllRead()
+        model.select(Selection.Starred)
+        model.select(Selection.All)
+        model.letIn()
+        fetcher.slow.add(address)
+        fetcher.answers[address] = FetchOutcome(status = 200, text = rss("A", "one", "late"))
+        model.refresh()
+        model.awaitChecks()
+        assertEquals(emptyList(), model.titles())
+        assertFalse(model.state.value.refreshSettled)
+        fetcher.slow.remove(address)
+        fetcher.answers[address] = FetchOutcome(status = 200, text = rss("A", "one", "late", "later"))
+        now = model.state.value.feeds.single().schedule.nextFetch
+        model.refreshDue()
+        assertEquals(listOf("late", "later"), model.titles().sorted())
+    }
+
+    @Test
+    fun `an import's first checks do not hold the list a refresh settled`() = runTest {
+        val model = model()
+        val address = "https://a.example/feed"
+        model.addWithItems(address, "one")
+        model.markAllRead()
+        model.select(Selection.Starred)
+        model.select(Selection.All)
+        model.letIn()
+        val gate = CompletableDeferred<Unit>()
+        fetcher.answers["https://x.example/rss"] = FetchOutcome(status = 200, text = rss("X", "one"))
+        fetcher.gates["https://x.example/rss"] = gate
+        model.importOpml("""<opml><body><outline xmlUrl="https://x.example/rss"/></body></opml>""")
+        runCurrent()
+        fetcher.answers[address] = FetchOutcome(status = 304)
+        model.refresh(listOf(model.state.value.feeds.first { feed -> feed.url == address }.id))
+        runCurrent()
+        assertFalse(model.state.value.refreshSettled)
+        gate.complete(Unit)
+        model.awaitChecks()
+    }
+
+    @Test
     fun `entries a failed save lost are not taken as known, and their feed is sent whole again`() = runTest {
         val model = model()
         store.failingSaves = 1
