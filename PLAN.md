@@ -13,7 +13,7 @@ fetches feeds itself and syncs through Firebase.
 - **Interface:** three panes (sources, article list with thumbnails, reader) on
   wide screens; list screen then reader screen on phones. Keys, shown by `?`: `j` `k` next and previous article (stepping past either end
   closes it), `v` or `o` open the original, `s` star, `m` read or unread, `Shift A`
-  mark all read, `r` refresh the view, `Shift R` refresh every feed, `u` unread only,
+  mark all read, `r` refresh the view, `Shift R` refresh every feed, `u` show read,
   `a` add a feed, `,` view settings, `b` collapse the sidebar, `[` `]` previous and
   next feed or group, `g a` and `g s` go to All items and Starred, `Esc` closes.
 - **Standalone first:** every client (web with the extension, Android, iOS)
@@ -428,10 +428,11 @@ decides). Web with the extension closed gets nothing until a device opens.
   filters (words, topics, sections) hide an article it would otherwise list.
   Pressed, it fills in and the hidden articles join the list in place, faded;
   pressed again, or on changing view, they go.
-- **Unread only:** one switch for the whole app, an eye button in the list's bar (at the bottom on a phone),
-  on by default; it lists only unread articles in every feed and group (not in
-  Starred) and hides feeds in the sidebar that have nothing unread (the one you are
-  viewing stays). Changing view closes the open article. A failed feed is not
+- **Unread only:** one switch for the whole app, on by default: the list's bar (at the bottom
+  on a phone) has a Show read button, an eye that is pressed (accent color, open eye) while read
+  articles show and muted (eye struck through) while they are hidden. While they are hidden,
+  every feed and group (not Starred) lists only unread articles, and the sidebar leaves out
+  feeds with nothing unread (the one you are viewing stays). Changing view closes the open article. A failed feed is not
   colored: after two failures in a row a small muted marker appears, with the
   reason in the feed's panel and in a band at the top of its list.
 - **Reading font:** Literata (the default) or Public Sans, chosen in every view's
@@ -578,7 +579,7 @@ decides). Web with the extension closed gets nothing until a device opens.
   above the home indicator and the keyboard). The list has the button that opens the feed
   list (the logo, which carries the refresh dot and broadcasts its waves while feeds
   are checked, still when the system or browser turns motion off; the view's name,
-  cut short with an ellipsis when long; and a small chevron), show filtered (only while filters hide something), unread only, view settings
+  cut short with an ellipsis when long; and a small chevron), show filtered (only while filters hide something), show read, view settings
   and mark all as read (dimmed and off, for screen readers too, while the view has
   nothing unread, empty or not; `Shift A` then does nothing); the article has Back, filters (when it has any), star,
   read, share and open the original, which on a phone appear only there; view settings,

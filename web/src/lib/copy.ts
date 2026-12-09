@@ -50,7 +50,7 @@ export const copy = {
   importFailed: "Could not read that file.",
   /** The OPML export could not be saved. */
   exportFailed: "Could not save the file.",
-  unreadOnly: "Unread only",
+  showRead: "Show read",
   showFiltered: "Show filtered articles",
   emptyTitle: "Add your first feed",
   emptyBody:
@@ -136,7 +136,7 @@ export const copy = {
   keyAllRead: "Mark all as read",
   keyRefresh: "Refresh this view",
   keyRefreshAll: "Refresh every feed",
-  keyUnread: "Unread only on or off",
+  keyUnread: "Show read on or off",
   keyAdd: "Add a feed",
   keySettings: "View settings",
   keySidebar: "Collapse or expand the sidebar",

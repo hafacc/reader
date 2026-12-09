@@ -191,9 +191,9 @@ fun EntryList(snapshot: Snapshot, viewModel: ReaderViewModel, listState: LazyLis
                     }
                     IconAction(
                         if (state.unreadOnly) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                        stringResource(R.string.unread_only),
+                        stringResource(R.string.show_read),
                         { model.setUnreadOnly(!state.unreadOnly) },
-                        pressed = state.unreadOnly,
+                        pressed = !state.unreadOnly,
                     )
                     IconAction(Icons.Outlined.Tune, stringResource(R.string.settings), viewModel::toggleSettings)
                     IconAction(Icons.Outlined.DoneAll, stringResource(R.string.mark_all_read), model::markAllRead, enabled = view.canMarkAllRead)
