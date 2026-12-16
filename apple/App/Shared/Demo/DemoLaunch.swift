@@ -1,0 +1,115 @@
+#if DEBUG
+  import Foundation
+  import ReaderCore
+  import ReaderState
+  import ReaderSync
+
+  /// A screen the demo opens at launch (`-demoScreen <name>`), for checking and screenshots.
+  enum DemoScreen: String {
+    /// The feed list.
+    case feeds
+    /// All items' article list.
+    case list
+    /// An article with pictures.
+    case article
+    /// Harbor Daily's view settings.
+    case settings
+    /// An article's filters.
+    case filters
+    /// Adding a feed.
+    case add
+    /// The account, signed in.
+    case account
+    /// The account, signed out.
+    case signedOut = "signed-out"
+    /// First run: no feeds.
+    case empty
+    /// The loading screen.
+    case loading
+    /// The contact page.
+    case contact
+    /// The privacy policy.
+    case privacy
+    /// A failing feed's list.
+    case failing
+    /// The database could not be opened.
+    case storeFailed
+  }
+
+  /// Runs the app on made-up feeds in memory when launched with `-demo` or `-demoScreen <name>`.
+  @MainActor
+  enum DemoLaunch {
+    /// The demo's screens, or nil when the launch asks for no demo.
+    static func make() -> AppLaunch? {
+      let arguments = ProcessInfo.processInfo.arguments
+      var screen: DemoScreen?
+      if let index = arguments.firstIndex(of: "-demoScreen"), index + 1 < arguments.count {
+        screen = DemoScreen(rawValue: arguments[index + 1])
+      }
+      if !arguments.contains("-demo") && screen == nil {
+        return nil
+      } else if screen == .storeFailed {
+        return AppLaunch(app: nil, readingFont: DemoPreferences().readingFont)
+      } else {
+        return launch(screen)
+      }
+    }
+
+    /// The demo's app, opened at `screen`.
+    private static func launch(_ screen: DemoScreen?) -> AppLaunch {
+      ImageLoader.shared.localPictures = DemoPictures.all()
+      let (entries, bodies) = DemoData.entries()
+      let store =
+        screen == .empty
+        ? DemoStore(feeds: [], entries: [], bodies: [:], settings: [:])
+        : DemoStore(
+          feeds: DemoData.feeds(), entries: entries, bodies: bodies,
+          settings: DemoData.settings())
+      let preferences = DemoPreferences()
+      let model = ReaderModel(store: store, preferences: preferences, fetcher: DemoData.fetcher)
+      let app = AppModel(model: model, preferences: preferences)
+      app.holdLoading = screen == .loading
+      app.sheetsStartLarge = screen == .settings
+      if screen == .empty || screen == .signedOut {
+        app.syncOverride = SyncUi(report: SyncReport(status: .off))
+      } else if screen == .account {
+        app.syncOverride = SyncUi(
+          report: SyncReport(
+            status: .synced, email: "reader@example.com", retention: 90, feedsKnown: true,
+            caughtUp: true))
+      }
+      Task {
+        try? await model.load()
+        open(screen, app: app)
+      }
+      return AppLaunch(app: app, readingFont: preferences.readingFont)
+    }
+
+    private static func open(_ screen: DemoScreen?, app: AppModel) {
+      let harbor = feedId("https://news.example.com/feed.xml")
+      switch screen {
+      case .feeds: app.showFeeds()
+      case .article:
+        app.pick(.all)
+        if let entry = app.model.view().visible.first(where: { entry in !entry.imageUrl.isEmpty }) {
+          app.openEntry(entry.id)
+        }
+      case .settings:
+        app.pick(.feedView(harbor))
+        app.sheet = .settings
+      case .filters:
+        app.pick(.feedView(harbor))
+        if let entry = app.model.view().visible.first {
+          app.openEntry(entry.id)
+          app.sheet = .filters
+        }
+      case .add: app.sheet = .add
+      case .account, .signedOut: app.show(.account)
+      case .contact: app.show(.contact)
+      case .privacy: app.show(.privacy)
+      case .failing: app.pick(.feedView(feedId("https://signal.example.org/feed")))
+      case .list, .empty, .loading, .storeFailed, nil: app.pick(.all)
+      }
+    }
+  }
+#endif

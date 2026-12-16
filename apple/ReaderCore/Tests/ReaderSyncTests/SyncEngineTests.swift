@@ -1,0 +1,567 @@
+import ReaderCore
+import Testing
+
+@testable import ReaderSync
+
+private let day: Int64 = 24 * 60 * 60 * 1000
+private let address = "https://a.example/feed"
+
+// One at a time: each test runs its virtual time by yielding the main actor, which tests running
+// alongside would slow many times over.
+@MainActor
+@Suite(.serialized)
+struct SyncEngineTests {
+  private let reader = TestReader()
+  private let alice = FakeAccount()
+  private let bob = FakeAccount()
+  private let auth = FakeAuth()
+  private let syncPreferences = MemorySyncPreferences()
+  private let clock = VirtualClock(now: 1_800_000_000_000)
+  private let timing = SyncTiming(flushDelayMs: 100, retryMs: 1000, olderPauseMs: 10, overlapMs: 0)
+
+  private func engine(
+    _ host: TestReader? = nil, auth: FakeAuth? = nil, accounts: [String: FakeAccount]? = nil,
+    preferences: MemorySyncPreferences? = nil, inBackground: Bool = false
+  ) -> SyncEngine {
+    let target = host ?? reader
+    let started = SyncEngine(
+      auth: auth ?? self.auth, backend: FakeBackend(accounts ?? ["alice": alice, "bob": bob]),
+      host: target, preferences: preferences ?? syncPreferences, clock: clock, timing: timing,
+      inBackground: inBackground)
+    target.sync = started
+    return started
+  }
+
+  private func settle() async {
+    await clock.advance(by: 5_000)
+  }
+
+  private func onlyEntry(_ account: FakeAccount) -> EntryDocument? {
+    account.entries.count == 1 ? account.entries.values.first?.document : nil
+  }
+
+  @Test("the first sign-in uploads this device's feeds, entries, settings and bodies")
+  func firstSignInUploads() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one", "two"])
+    let id = feedId(address)
+    reader.changeSettings("feed:\(id)") { settings in settings.hideWords = ["x"] }
+    engine.signIn()
+    await settle()
+    #expect(alice.subscriptions[id]?.url == address)
+    #expect(alice.entries.count == 2)
+    #expect(alice.settings["feed:\(id)"]?.hideWords == ["x"])
+    #expect(alice.bodies.count == 2)
+    #expect(engine.ui.value.report.status == .synced)
+    #expect(engine.ui.value.report.email == "alice@example.com")
+    #expect(engine.ui.value.report.photoUrl == "https://lh3.googleusercontent.com/a/alice=s96-c")
+  }
+
+  @Test("a mark made on another device arrives and is not sent back")
+  func remoteMarkArrives() async throws {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    let (id, stored) = try #require(alice.entries.first)
+    let commits = alice.commits
+    alice.writeElsewhere(
+      id,
+      changed(stored.document) { document in
+        document.read = true
+        document.starred = true
+        document.updatedAt += 1_000_000
+      })
+    await settle()
+    #expect(reader.entries.count == 1)
+    #expect(reader.entries.first?.read == true)
+    #expect(reader.entries.first?.starred == true)
+    #expect(alice.commits == commits)
+  }
+
+  @Test("the account is caught up only once its entries come from the server")
+  func caughtUpFromServer() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    engine.signOut()
+    await settle()
+    alice.cacheFirst = true
+    engine.signIn()
+    await settle()
+    #expect(!engine.ui.value.report.caughtUp)
+    alice.answerFromServer()
+    await settle()
+    #expect(engine.ui.value.report.caughtUp)
+  }
+
+  @Test("marks and unsubscribes made here go to the account")
+  func localChangesSent() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    reader.toggleStar(reader.entries[0].id)
+    await settle()
+    #expect(onlyEntry(alice)?.starred == true)
+    reader.removeFeed(feedId(address))
+    await settle()
+    #expect(alice.subscriptions.count == 1)
+    #expect(alice.subscriptions.values.first?.deleted == true)
+    #expect(alice.entries.isEmpty)
+  }
+
+  @Test("a new device takes the account's feeds and entries")
+  func newDeviceTakesAccount() async {
+    let firstEngine = engine()
+    reader.addFeed(address, items: ["one"])
+    firstEngine.signIn()
+    await settle()
+    firstEngine.signOut()
+    await settle()
+    let second = TestReader()
+    let secondEngine = engine(
+      second, accounts: ["alice": alice], preferences: MemorySyncPreferences())
+    secondEngine.signIn()
+    await settle()
+    #expect(second.feeds.map(\.url) == [address])
+    #expect(second.entries.count == 1)
+    let body = await second.open(second.entries[0].id)
+    #expect(body.contains("About one"))
+  }
+
+  @Test("another account waits for a choice, and replacing takes only that account's data")
+  func otherAccountWaits() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    engine.signOut()
+    await settle()
+    auth.nextUid = "bob"
+    engine.signIn()
+    await settle()
+    #expect(engine.ui.value.report.status == .waiting)
+    #expect(bob.subscriptions.isEmpty)
+    engine.replaceLocal()
+    await settle()
+    #expect(reader.feeds.isEmpty)
+    #expect(bob.subscriptions.isEmpty)
+    #expect(engine.ui.value.report.status == .synced)
+  }
+
+  @Test("deleting the account empties it, deletes the sign-in and keeps this device's data")
+  func deleteAccount() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    engine.deleteAccount()
+    await settle()
+    #expect(alice.subscriptions.isEmpty)
+    #expect(alice.entries.isEmpty)
+    #expect(auth.deleted)
+    #expect(engine.ui.value.report.status == .off)
+    #expect(!reader.feeds.isEmpty)
+    #expect(!engine.ui.value.deleting)
+  }
+
+  @Test("a change made before sync has started still reaches the account")
+  func earlyChangeSent() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    // the app starts again, still signed in: the reader loads before sync is ready
+    let restarted = TestReader(loading: reader)
+    restarted.toggleStar(restarted.entries[0].id)
+    _ = self.engine(restarted, auth: FakeAuth(signedIn: "alice"), accounts: ["alice": alice])
+    await settle()
+    #expect(onlyEntry(alice)?.starred == true)
+  }
+
+  @Test("an account delete that fails before emptying it keeps syncing")
+  func deleteFailsBeforeEmptying() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    alice.deleteDataFails = true
+    engine.deleteAccount()
+    reader.toggleStar(reader.entries[0].id)
+    await settle()
+    #expect(engine.ui.value.deleteFailed)
+    #expect(!auth.deleted)
+    #expect(engine.ui.value.report.status == .synced)
+    #expect(engine.ui.value.report.email == "alice@example.com")
+    #expect(onlyEntry(alice)?.starred == true)
+  }
+
+  @Test("an account delete that fails after emptying it signs out without uploading again")
+  func deleteFailsAfterEmptying() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    auth.deleteFails = true
+    engine.deleteAccount()
+    await settle()
+    #expect(engine.ui.value.deleteFailed)
+    #expect(!auth.deleted)
+    #expect(engine.ui.value.report.status == .off)
+    #expect(alice.entries.isEmpty)
+    #expect(alice.subscriptions.isEmpty)
+    #expect(!reader.entries.isEmpty)
+  }
+
+  @Test("closing the chooser before an account delete leaves the account alone")
+  func chooserClosed() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    auth.chooserClosed = true
+    engine.deleteAccount()
+    await settle()
+    #expect(engine.ui.value.deleteFailed)
+    #expect(alice.subscriptions.count == 1)
+    #expect(alice.entries.count == 1)
+    reader.toggleStar(reader.entries[0].id)
+    await settle()
+    #expect(engine.ui.value.report.status == .synced)
+    #expect(onlyEntry(alice)?.starred == true)
+  }
+
+  @Test("a failed write is tried again")
+  func failedWriteRetried() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    alice.failingCommits = 1
+    reader.toggleStar(reader.entries[0].id)
+    await clock.advance(by: 500)
+    #expect(onlyEntry(alice)?.starred == false)
+    #expect(engine.ui.value.report.status == .error)
+    await settle()
+    #expect(onlyEntry(alice)?.starred == true)
+    #expect(engine.ui.value.report.status == .synced)
+  }
+
+  @Test("a feed's account entries stay until its unsubscribe is written")
+  func entriesStayUntilUnsubscribeWritten() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    alice.failingCommits = 1
+    reader.removeFeed(feedId(address))
+    await clock.advance(by: 500)
+    #expect(alice.subscriptions.values.first?.deleted == false)
+    #expect(alice.entries.count == 1)
+    await settle()
+    #expect(alice.subscriptions.values.first?.deleted == true)
+    #expect(alice.entries.isEmpty)
+  }
+
+  @Test("signing out right after a change still sends it")
+  func signOutSendsChange() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    reader.toggleStar(reader.entries[0].id)
+    engine.signOut()
+    await settle()
+    #expect(onlyEntry(alice)?.starred == true)
+    #expect(engine.ui.value.report.photoUrl == "")
+  }
+
+  @Test("leaving the screen sends a change without the usual wait")
+  func leavingSendsChange() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    reader.toggleStar(reader.entries[0].id)
+    await engine.flushAndWait()
+    #expect(onlyEntry(alice)?.starred == true)
+  }
+
+  @Test("feeds, entries and settings too long for the account stay on this device")
+  func tooLongStaysHere() async throws {
+    let engine = engine()
+    engine.signIn()
+    await settle()
+    let longUrl = "https://a.example/" + String(repeating: "x", count: 9000)
+    let feed = Feed(
+      id: feedId(longUrl), url: longUrl, title: "Long", siteUrl: "", icon: "", renamed: false,
+      folder: "", error: "", updatedAt: 1)
+    let longGuid = String(repeating: "g", count: 9000)
+    try await reader.apply(RemoteChange(feeds: [feed]))
+    reader.sync?.queue(
+      LocalChange(
+        feeds: [feed], entries: [changed(sampleEntry()) { entry in entry.guid = longGuid }]))
+    reader.sync?.queue(
+      LocalChange(settings: [
+        "folder:" + String(repeating: "k", count: 1200): SavedSettings(
+          defaultSettings, updatedAt: 1)
+      ]))
+    await settle()
+    #expect(alice.subscriptions.isEmpty)
+    #expect(alice.entries.isEmpty)
+    #expect(alice.settings.isEmpty)
+  }
+
+  @Test("a feed's own new name is kept here and not sent")
+  func ownNameKeptHere() async throws {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    let id = feedId(address)
+    let before = try #require(reader.feeds.first)
+    reader.refresh(address, title: "Renamed by the site", items: ["one", "two"])
+    await settle()
+    let after = try #require(reader.feeds.first)
+    #expect(reader.feeds.count == 1)
+    #expect(after.title == "Renamed by the site")
+    #expect(after.updatedAt == before.updatedAt)
+    #expect(alice.subscriptions[id]?.title == address)
+    #expect(alice.entries.count == 2)
+  }
+
+  @Test("choosing a retention saves it and stamps the account's entries, starred ones excepted")
+  func retentionStamped() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one", "two"])
+    engine.signIn()
+    await settle()
+    let starred = reader.entries[0]
+    reader.toggleStar(starred.id)
+    await settle()
+    let syncedBefore = alice.entries.mapValues(\.syncedAt)
+    engine.setRetention(30)
+    await settle()
+    #expect(alice.account?.retentionDays == 30)
+    #expect(engine.ui.value.report.retention == 30)
+    for entry in reader.entries {
+      let expected = entry.id == starred.id ? nil : entry.addedAt + 30 * day
+      #expect(alice.entries[entry.id]?.document.expireAt == expected)
+    }
+    #expect(alice.expiryWrites == 1)
+    // only the expiry changed, so other devices download nothing again
+    #expect(alice.entries.mapValues(\.syncedAt) == syncedBefore)
+    #expect(parseState(syncPreferences.get(stateKey("alice"))).restamp == nil)
+    engine.setRetention(nil)
+    await settle()
+    #expect(alice.entries.values.allSatisfy { stored in stored.document.expireAt == nil })
+    #expect(alice.account?.retentionDays == 0)
+  }
+
+  @Test("starring clears an entry's expiry and unstarring sets it again")
+  func starringClearsExpiry() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    engine.setRetention(90)
+    await settle()
+    let entry = reader.entries[0]
+    let expiry = entry.addedAt + 90 * day
+    #expect(alice.entries[entry.id]?.document.expireAt == expiry)
+    reader.toggleStar(entry.id)
+    await settle()
+    #expect(alice.entries[entry.id]?.document.expireAt == nil)
+    reader.toggleStar(entry.id)
+    await settle()
+    #expect(alice.entries[entry.id]?.document.expireAt == expiry)
+  }
+
+  @Test("a newer retention from another device is taken up, and uploads follow it")
+  func remoteRetentionTaken() async {
+    let engine = engine()
+    engine.signIn()
+    await settle()
+    alice.chooseElsewhere(AccountDocument(retentionDays: 365, updatedAt: 5, stampedDays: 365))
+    await settle()
+    #expect(engine.ui.value.report.retention == 365)
+    reader.addFeed(address, items: ["one"])
+    await settle()
+    let entry = reader.entries[0]
+    #expect(alice.entries[entry.id]?.document.expireAt == entry.addedAt + 365 * day)
+    #expect(!alice.bodyExpiries.isEmpty)
+    #expect(alice.bodyExpiries.values.allSatisfy { expiry in expiry != nil })
+    // the other device made no pass of its own here
+    #expect(alice.expiryWrites == 0)
+  }
+
+  @Test("an older retention in the account is replaced by this device's")
+  func olderRemoteRetentionReplaced() async {
+    let engine = engine()
+    engine.signIn()
+    await settle()
+    engine.setRetention(30)
+    await settle()
+    let chosen = alice.account
+    alice.chooseElsewhere(AccountDocument(retentionDays: 90, updatedAt: 1, stampedDays: 90))
+    await settle()
+    #expect(alice.account == chosen)
+    #expect(engine.ui.value.report.retention == 30)
+  }
+
+  /// Sign in, upload one article, sign in again, let its body expire from the account, then open
+  /// it `age` after it was added.
+  private func lookupsAfterOpening(age: Int64) async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    engine.signOut()
+    await settle()
+    engine.signIn()
+    await settle()
+    alice.bodies = [:]
+    alice.bodyLookups = 0
+    reader.now += age
+    _ = await reader.open(reader.entries[0].id)
+    await settle()
+  }
+
+  @Test("opening an article older than a body can last uploads this device's copy again")
+  func oldBodyRestored() async {
+    await lookupsAfterOpening(age: (365 + 7) * day + 60_000)
+    #expect(alice.bodyLookups == 1)
+    #expect(alice.bodies.count == 1)
+  }
+
+  @Test("a newer article's body cannot have expired, so nothing is looked up")
+  func newBodyNotLookedUp() async {
+    await lookupsAfterOpening(age: (365 + 7) * day - 60_000)
+    #expect(alice.bodyLookups == 0)
+    #expect(alice.bodies.isEmpty)
+  }
+
+  @Test("a retention pass cut short by signing out finishes after signing in again")
+  func restampResumes() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    alice.failingExpiryPages = 1
+    engine.setRetention(30)
+    await clock.runCurrent()
+    engine.signOut()
+    await settle()
+    #expect(
+      parseState(syncPreferences.get(stateKey("alice"))).restamp
+        == Restamp(retentionDays: 30, after: ""))
+    #expect(alice.entries.values.allSatisfy { stored in stored.document.expireAt == nil })
+    engine.signIn()
+    await settle()
+    let entry = reader.entries[0]
+    #expect(alice.entries[entry.id]?.document.expireAt == entry.addedAt + 30 * day)
+    #expect(parseState(syncPreferences.get(stateKey("alice"))).restamp == nil)
+  }
+
+  @Test("a device finishes a pass another device left, and records it in the account")
+  func unfinishedPassFinished() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    #expect(alice.expiryWrites == 0)
+    // another device chose 90 days and stopped before stamping this entry
+    alice.chooseElsewhere(AccountDocument(retentionDays: 90, updatedAt: 5, stampedDays: 0))
+    await settle()
+    let entry = reader.entries[0]
+    #expect(alice.entries[entry.id]?.document.expireAt == entry.addedAt + 90 * day)
+    #expect(alice.account?.stampedDays == 90)
+    #expect(parseState(syncPreferences.get(stateKey("alice"))).restamp == nil)
+  }
+
+  @Test("an account whose entries carry its retention runs no pass")
+  func stampedAccountNoPass() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    alice.account = AccountDocument(retentionDays: 30, updatedAt: 5, stampedDays: 30)
+    engine.signIn()
+    await settle()
+    #expect(alice.expiryWrites == 0)
+  }
+
+  @Test("signing out sends a change whose write failed, without waiting for its retry")
+  func signOutSendsFailedChange() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    alice.failingCommits = 1
+    reader.toggleStar(reader.entries[0].id)
+    await clock.advance(by: timing.flushDelayMs + 1)
+    #expect(onlyEntry(alice)?.starred == false)
+    engine.signOut()
+    await clock.runCurrent()
+    #expect(onlyEntry(alice)?.starred == true)
+  }
+
+  @Test("entries found here are uploaded again after a failed try")
+  func foundEntriesRetried() async {
+    let engine = engine()
+    engine.signIn()
+    await settle()
+    alice.failingCommits = 1
+    reader.addFeed(address, items: ["one"])
+    await settle()
+    #expect(alice.entries.count == 1)
+  }
+
+  @Test("a listener that fails and comes back leaves no error behind")
+  func listenerComesBack() async {
+    let engine = engine()
+    engine.signIn()
+    await settle()
+    alice.breakSettingsListener()
+    await clock.runCurrent()
+    #expect(engine.ui.value.report.status == .error)
+    await settle()
+    #expect(engine.ui.value.report.status == .synced)
+  }
+
+  @Test("in the background only changes are sent, until the app is on screen")
+  func backgroundSendsOnly() async {
+    let engine = engine(inBackground: true)
+    engine.signIn()
+    await settle()
+    reader.addFeed(address, items: ["one"])
+    await settle()
+    #expect(alice.entries.count == 1)
+    #expect(alice.listenerCount == 0)
+    #expect(!engine.ui.value.report.feedsKnown)
+    engine.enterForeground()
+    await settle()
+    #expect(alice.listenerCount == 3)
+    #expect(engine.ui.value.report.feedsKnown)
+  }
+
+  @Test("a write the rules refuse is dropped and the rest of its batch still lands")
+  func refusedWriteDropped() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one", "two"])
+    engine.signIn()
+    await settle()
+    let refused = reader.entries[0]
+    let kept = reader.entries[1]
+    alice.refusedEntries.insert(refused.id)
+    reader.toggleStar(refused.id)
+    reader.toggleStar(kept.id)
+    await settle()
+    #expect(alice.entries[kept.id]?.document.starred == true)
+    #expect(alice.entries[refused.id]?.document.starred == false)
+    #expect(engine.ui.value.report.status == .synced)
+    let commits = alice.commits
+    await settle()
+    #expect(alice.commits == commits)
+  }
+}
