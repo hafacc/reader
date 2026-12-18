@@ -2,4 +2,4 @@
 // supplies the build number of each archive it uploads.
 #include "Signing.xcconfig"
 
-MARKETING_VERSION[sdk=iphone*] = 0.1.0
+MARKETING_VERSION[sdk=iphone*] = 0.1.1
