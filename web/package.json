@@ -36,7 +36,7 @@
     "dompurify": "^3.4.16",
     "fake-indexeddb": "^6.2.5",
     "firebase": "^13.4.0",
-    "svelte": "^5.57.1",
+    "svelte": "^5.60.2",
     "svelte-check": "^4.7.6",
     "tailwindcss": "^4.3.3",
     "typescript": "~6.0.3",
