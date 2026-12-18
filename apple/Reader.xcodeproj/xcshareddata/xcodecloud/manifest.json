@@ -1,0 +1,9 @@
+{
+  "id" : "3314134a-7bbd-499e-87b3-6143dfc491ca",
+  "targets" : [
+    {
+      "id" : "400915cd-8aee-404c-8e2f-34237dca939c",
+      "name" : "Reader"
+    }
+  ]
+}
