@@ -9,15 +9,13 @@ fun sha256Hex(source: String): String =
         .joinToString("") { byte -> "%02x".format(byte) }
 
 // What JavaScript's trim() and \s count as white space, byte-order mark included, so text reads as on the web.
-private const val JS_SPACE_CHARACTERS = "\t\n\u000B\u000C\r \u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF"
+private val JS_SPACES: Set<Char> = "\t\n\u000B\u000C\r \u00A0\u1680\u2028\u2029\u202F\u205F\u3000\uFEFF".toSet() + ('\u2000'..'\u200A')
 
 /** A run of white space as JavaScript's `\s+` matches it. */
-internal val JS_SPACE_RUN = Regex("[$JS_SPACE_CHARACTERS]+")
-
-private val JS_SPACE_ENDS = Regex("^[$JS_SPACE_CHARACTERS]+|[$JS_SPACE_CHARACTERS]+$")
+internal val JS_SPACE_RUN = Regex("[${JS_SPACES.joinToString("")}]+")
 
 /** Text with white space taken off both ends as JavaScript's `trim()` does. */
-internal fun jsTrim(text: String): String = text.replace(JS_SPACE_ENDS, "")
+internal fun jsTrim(text: String): String = text.trim { character -> character in JS_SPACES }
 
 /** Identifier of a feed, from its address. */
 fun feedId(feedUrl: String): String = sha256Hex(jsTrim(feedUrl))

@@ -5,6 +5,7 @@
     "": {
       "name": "h-reader-shared",
       "dependencies": {
+        "@nodable/entities": "^3.1.0",
         "fast-xml-parser": "^5.12.1",
       },
       "devDependencies": {

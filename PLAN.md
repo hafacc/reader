@@ -113,6 +113,10 @@ All paths are Firestore. `{uid}` is the Firebase Auth id.
   section then comes from its link.
   `entryId` = sha256(`feedId` + `guid`), so two devices adding the same article
   write the same document.
+  An Atom title is stored as it is shown, by its `type`: one given as HTML or
+  XHTML without its markup and with its named characters decoded, plain text as
+  written. A `guid` that falls back to the title keeps the title as the feed
+  has it, so its id does not change.
 - `users/{uid}/settings/{viewKey}`: one view's sort, words, topics and
   sections (turned-off sections ride in `offTopics` as `section:{place}`, so
   older clients, which add and remove only topics by name and hide an article

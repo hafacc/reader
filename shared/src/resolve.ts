@@ -1,8 +1,10 @@
 import { upgradedAddress } from "./address.ts";
+import { closedMarkup } from "./markup.ts";
 
 const LINK_TAG_PATTERN = /<link\b[^>]*>/giu;
+// a name is looked for only where one starts, not again from each of its letters
 const ATTRIBUTE_PATTERN =
-  /(?<name>[\w:-]+)\s*=\s*(?:"(?<double>[^"]*)"|'(?<single>[^']*)'|(?<bare>[^\s"'<>`]+))/gu;
+  /(?<![\w:-])(?<name>[\w:-]+)\s*=\s*(?:"(?<double>[^"]*)"|'(?<single>[^']*)'|(?<bare>[^\s"'<>`]+))/gu;
 const FEED_TYPES = [
   "application/rss+xml",
   "application/atom+xml",
@@ -116,7 +118,7 @@ function feedLinkOf(tag: string, base: string): string | undefined {
 /** Feed addresses a web page announces in its head. */
 export function discoverFeedLinks(html: string, base: string): string[] {
   const found: string[] = [];
-  for (const tag of html.match(LINK_TAG_PATTERN) ?? []) {
+  for (const tag of closedMarkup(html).match(LINK_TAG_PATTERN) ?? []) {
     const link = feedLinkOf(tag, base);
     if (link !== undefined) {
       found.push(link);
@@ -167,7 +169,7 @@ function iconAddress(
  */
 export function discoverIconLinks(html: string, base: string): string[] {
   const found: { href: string; rank: number }[] = [];
-  for (const tag of html.match(LINK_TAG_PATTERN) ?? []) {
+  for (const tag of closedMarkup(html).match(LINK_TAG_PATTERN) ?? []) {
     const icon = iconAddress(tag, base);
     if (icon) {
       found.push(icon);
