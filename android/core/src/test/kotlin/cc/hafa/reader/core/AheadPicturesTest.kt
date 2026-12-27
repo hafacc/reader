@@ -24,13 +24,15 @@ class AheadPicturesTest {
     }
 
     @Test
-    fun `neighbors follow the way the reader is moving`() {
-        val rows = listOf("a", "b", "c").map { id ->
+    fun `neighbors are the rows on both sides, and those two away stay within reach`() {
+        val rows = listOf("a", "b", "c", "d").map { id ->
             Entry(id, "f", id, id, "", 0, false, "", "", "", "", emptyList(), read = false, starred = false, addedAt = 0)
         }
-        assertEquals(Neighbors(rows[2], rows[0]), neighborsOf(rows, "b", 1))
-        assertEquals(Neighbors(rows[0], rows[2]), neighborsOf(rows, "b", -1))
-        assertEquals(Neighbors(null, rows[1]), neighborsOf(rows, "c", 1))
-        assertEquals(Neighbors(null, null), neighborsOf(rows, "missing", 1))
+        assertEquals(listOf(rows[2], rows[0]), neighborsOf(rows, "b"))
+        assertEquals(listOf(rows[2]), neighborsOf(rows, "d"))
+        assertEquals(emptyList(), neighborsOf(rows, "missing"))
+        assertEquals(setOf("a", "b", "c"), withinReach(rows, "a"))
+        assertEquals(setOf("b", "c", "d"), withinReach(rows, "d"))
+        assertEquals(null, withinReach(rows, "missing"))
     }
 }

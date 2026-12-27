@@ -45,6 +45,7 @@
 		81D4F077515D556598DEDCC0 /* NetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13BB9C87A46F08733892CA1F /* NetworkMonitor.swift */; };
 		89D0BFB1E83C1DBA03E0FA55 /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = 193A8A5A6EBB391D39B734F8 /* FirebaseAuth */; };
 		8AA026811E6D83AFA6B10A33 /* AccountScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4366EC5B3E13D29C33E7B1F /* AccountScreen.swift */; };
+		9AC3C7ABA9931582E2278E64 /* WebViewPoolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B63E337AEB43D13B07C4AB78 /* WebViewPoolTests.swift */; };
 		9BCD83B12BF1C4E9EE24870F /* Logo.swift in Sources */ = {isa = PBXBuildFile; fileRef = F997F261409CEDC88E4B1A27 /* Logo.swift */; };
 		9CBF7577E2E7278518F06648 /* FirebaseAccountAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AC64D61AD83C753F7D71B89 /* FirebaseAccountAuth.swift */; platformFilters = (ios, ); };
 		9E71A26DA4AE2ACCFCAB6132 /* SettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC7152A0E8156D01DF03E625 /* SettingsSheet.swift */; };
@@ -97,6 +98,7 @@
 		A412132B42EEBB6333A08ED4 /* public_sans.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = public_sans.ttf; sourceTree = "<group>"; };
 		A41939953EAABCA3F703C107 /* Info-iOS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "Info-iOS.plist"; sourceTree = "<group>"; };
 		A49452BAFBB023DB35E8B8F1 /* ReaderApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderApp.swift; sourceTree = "<group>"; };
+		B63E337AEB43D13B07C4AB78 /* WebViewPoolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewPoolTests.swift; sourceTree = "<group>"; };
 		B6B6886030FF9F00A58FAA9B /* BackgroundChecks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundChecks.swift; sourceTree = "<group>"; };
 		BC7152A0E8156D01DF03E625 /* SettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSheet.swift; sourceTree = "<group>"; };
 		BE85F65671070D3618AB5B72 /* GoogleSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleSignIn.swift; sourceTree = "<group>"; };
@@ -263,6 +265,7 @@
 			children = (
 				2AB6F7BE427B231F93C6E9F8 /* DevicePreferencesTests.swift */,
 				6740091E337AB71E28D6AD11 /* SQLiteStoreTests.swift */,
+				B63E337AEB43D13B07C4AB78 /* WebViewPoolTests.swift */,
 			);
 			path = ReaderTests;
 			sourceTree = "<group>";
@@ -508,6 +511,7 @@
 			files = (
 				4C779228CD095DDFFBEF330E /* DevicePreferencesTests.swift in Sources */,
 				3DC0843800B3B91C4844C2A2 /* SQLiteStoreTests.swift in Sources */,
+				9AC3C7ABA9931582E2278E64 /* WebViewPoolTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -34,10 +34,11 @@ public struct ReaderState: Sendable, Equatable {
   public var body: String
   /// Id of the article ``body`` belongs to; empty while it loads.
   public var bodyId: String
-  /// Sanitized bodies of the open article's neighbors, ready before they are opened, by entry id.
+  /// Sanitized bodies of articles near the open one, by entry id: its neighbors, ready before they
+  /// are opened, and ones already shown.
   public var aheadBodies: [String: String]
-  /// Pictures of the open article's neighbors to fetch ahead; empty while saving data.
-  public var aheadPictures: [String]
+  /// First pictures of those articles to fetch ahead, by entry id; empty while saving data.
+  public var aheadPictures: [String: [String]]
   /// Whether stored data has been read.
   public var loaded: Bool
   /// Refreshes under way.
@@ -81,7 +82,7 @@ public struct ReaderState: Sendable, Equatable {
     body: String = "",
     bodyId: String = "",
     aheadBodies: [String: String] = [:],
-    aheadPictures: [String] = [],
+    aheadPictures: [String: [String]] = [:],
     loaded: Bool = false,
     refreshCount: Int = 0,
     checking: Bool = false,

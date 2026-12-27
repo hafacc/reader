@@ -320,6 +320,8 @@ public final class ReaderModel {
   @ObservationIgnored private var deriving = false
   // Loads the open article's body, then its neighbors'; replaced on each open and close.
   @ObservationIgnored private var openTask: Task<Void, Never>?
+  /// Bodies being downloaded from the account, by entry id.
+  @ObservationIgnored private var bodyDownloads: [String: Task<String, Never>] = [:]
   @ObservationIgnored private var syncSink: (any SyncSink)?
   // Changes made before sync is set, handed to it then; nil once set.
   @ObservationIgnored private var earlyChanges: [LocalChange]? = []
@@ -775,30 +777,33 @@ public final class ReaderModel {
   /// is marked only when it is left in turn, so an article that fails to show is never counted as
   /// read.
   ///
-  /// Once its body shows, its neighbors' bodies and first pictures are made ready: `heading` is 1
-  /// when moving down the list and -1 when moving up. The body of the one ahead is downloaded from
-  /// the account when this device lacks it and data is not being saved; the one behind uses only a
-  /// stored body.
-  public func open(_ id: String, heading: Int = 1) {
+  /// Once its body shows, the bodies and first pictures of the entries on both sides are made
+  /// ready, downloaded from the account when this device lacks them and data is not being saved.
+  /// What is ready, the entry just left included, is kept while it is at most ``keepDistance``
+  /// away, so going back shows it at once.
+  public func open(_ id: String) {
     let previousId = state.currentId == id ? "" : state.currentId
     openTask?.cancel()
     update { current in
+      if !current.bodyId.isEmpty {
+        current.aheadBodies[current.bodyId] = current.body
+      }
+      let ready = current.aheadBodies[id]
       current.currentId = id
-      current.body = ""
-      current.bodyId = ""
-      current.aheadPictures = []
+      current.body = ready ?? ""
+      current.bodyId = ready == nil ? "" : id
     }
     if !previousId.isEmpty {
       leave(previousId)
     }
     if let entry = state.entries.first(where: { candidate in candidate.id == id }) {
       openTask = Task { @MainActor in
-        await self.showOpened(entry, heading: heading)
+        await self.showOpened(entry)
       }
     }
   }
 
-  private func showOpened(_ entry: Entry, heading: Int) async {
+  private func showOpened(_ entry: Entry) async {
     await awaitWrites()
     guard !Task.isCancelled else { return }
     let html = await bodyOf(entry, download: true)
@@ -816,7 +821,7 @@ public final class ReaderModel {
         current.bodyId = entry.id
       }
     }
-    await prepareNeighbors(entry.id, heading: heading)
+    await prepareNeighbors(entry.id)
   }
 
   /// Close the open entry, marking it read.
@@ -828,7 +833,7 @@ public final class ReaderModel {
       current.body = ""
       current.bodyId = ""
       current.aheadBodies = [:]
-      current.aheadPictures = []
+      current.aheadPictures = [:]
     }
     if !previousId.isEmpty {
       leave(previousId)
@@ -846,16 +851,34 @@ public final class ReaderModel {
       logger.warning("reading a body failed: \(String(describing: error))")
       html = ""
     }
-    var shared = ""
-    if download && html.isEmpty && !entry.bodyHash.isEmpty, let sync {
-      shared = await sync.fetchBody(hash: entry.bodyHash)
+    if download && html.isEmpty && !entry.bodyHash.isEmpty {
+      return await downloadedBody(entry)
+    } else {
+      return html
     }
-    if !shared.isEmpty {
-      let entryId = entry.id
-      let text = shared
-      persist { [store] in try await store.putBody(entryId: entryId, html: text) }
+  }
+
+  /// The body the account shares under an entry's hash, stored; one download serves everyone asking,
+  /// and goes on when they leave.
+  private func downloadedBody(_ entry: Entry) async -> String {
+    let entryId = entry.id
+    if let download = bodyDownloads[entryId] {
+      return await download.value
+    } else {
+      let download = Task { @MainActor in
+        let shared = await self.sync?.fetchBody(hash: entry.bodyHash) ?? ""
+        if !shared.isEmpty {
+          self.persist { [store = self.store] in
+            try await store.putBody(entryId: entryId, html: shared)
+          }
+          await self.awaitWrites()
+        }
+        self.bodyDownloads[entryId] = nil
+        return shared
+      }
+      bodyDownloads[entryId] = download
+      return await download.value
     }
-    return html.orIfEmpty(shared)
   }
 
   /// An entry's body as the article shows it: sanitized, or its summary when it has none.
@@ -867,30 +890,45 @@ public final class ReaderModel {
     }
   }
 
-  /// Ready the bodies and first pictures of the entries on either side of the open one.
-  private func prepareNeighbors(_ id: String, heading: Int) async {
-    let neighbors = neighborsOf(view().visible, id, heading)
-    let saving = savingData()
-    var bodies: [String: String] = [:]
-    var pictures: [String] = []
-    for (neighbor, download) in [(neighbors.ahead, !saving), (neighbors.behind, false)] {
-      if let entry = neighbor {
-        let html = await bodyOf(entry, download: download)
-        let shown = await shownBody(entry, html)
-        // A summary that a downloaded body will replace is not shown ahead, so the page does not
-        // change under the reader.
-        if !html.isEmpty || entry.bodyHash.isEmpty {
-          bodies[entry.id] = shown
+  /// Drop what is ready but out of reach of the open entry, and ready the entries on either side of
+  /// it.
+  private func prepareNeighbors(_ id: String) async {
+    let rows = view().visible
+    if let reach = withinReach(rows, id) {
+      update { current in
+        if current.currentId == id {
+          current.aheadBodies = current.aheadBodies.filter { near in reach.contains(near.key) }
+          current.aheadPictures = current.aheadPictures.filter { near in reach.contains(near.key) }
         }
-        let imageUrl = entry.imageUrl
-        pictures += await Self.offMain { aheadPictures(imageUrl, shown) }
       }
     }
-    guard !Task.isCancelled else { return }
-    update { current in
-      if current.currentId == id {
-        current.aheadBodies = bodies
-        current.aheadPictures = saving ? [] : pictures
+    await withDiscardingTaskGroup { group in
+      for neighbor in neighborsOf(rows, id) {
+        group.addTask { await self.prepareNeighbor(neighbor, of: id) }
+      }
+    }
+  }
+
+  /// Ready one neighbor of the open entry `openId`: its body and, unless data is being saved, its
+  /// first pictures.
+  private func prepareNeighbor(_ entry: Entry, of openId: String) async {
+    let saving = savingData()
+    if state.aheadBodies[entry.id] == nil || !(saving || state.aheadPictures[entry.id] != nil) {
+      let html = await bodyOf(entry, download: !saving)
+      let shown = await shownBody(entry, html)
+      let imageUrl = entry.imageUrl
+      let pictures = saving ? nil : await Self.offMain { aheadPictures(imageUrl, shown) }
+      update { current in
+        if current.currentId == openId {
+          // A summary shows ahead only when no body will replace it, so the page does not change
+          // under the reader.
+          if !html.isEmpty || entry.bodyHash.isEmpty || !saving {
+            current.aheadBodies[entry.id] = shown
+          }
+          if let pictures {
+            current.aheadPictures[entry.id] = pictures
+          }
+        }
       }
     }
   }
@@ -1757,7 +1795,7 @@ public final class ReaderModel {
       current.body = ""
       current.bodyId = ""
       current.aheadBodies = [:]
-      current.aheadPictures = []
+      current.aheadPictures = [:]
       current.frozenRank = [:]
       current.heldEntries = nil
       current.heldFeeds = nil

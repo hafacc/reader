@@ -17,6 +17,11 @@ private func pullStretch(_ travel: CGFloat) -> CGFloat {
 struct ArticleScreen: View {
   @Environment(AppModel.self) private var app
   @State private var pageId: String?
+  @State private var turns = PageTurns()
+  @State private var scrolling = false
+  // The screen can open while the drawn state still holds the article before, or none; it is blank
+  // until its own arrives.
+  @State private var arrived = false
   @State private var overscroll: CGFloat = 0
   @State private var dragging = false
   // The page most in view, which the bar's title follows during a swipe.
@@ -25,7 +30,8 @@ struct ArticleScreen: View {
   var body: some View {
     let state = app.state
     let view = app.view
-    let current = view.current
+    let upToDate = state.currentId == app.model.state.currentId
+    let current = arrived || upToDate ? view.current : nil
     let rows =
       current.map { entry in
         view.visible.contains { row in row.id == entry.id } ? view.visible : [entry]
@@ -62,11 +68,17 @@ struct ArticleScreen: View {
     } action: { _, index in
       shownIndex = index
     }
-    .onScrollPhaseChange { before, after in
+    .onScrollPhaseChange { before, after, context in
       dragging = after == .interacting
+      scrolling = after != .idle
       if before == .interacting, abs(overscroll) >= closeDistance {
         app.closeArticle()
       }
+      // Where the scroll is, since `pageId` can still be a step behind it.
+      let width = context.geometry.containerSize.width
+      let offset = context.geometry.contentOffset.x + context.geometry.contentInsets.leading
+      let index = width > 0 ? Int((offset / width).rounded()) : -1
+      turn(rows, shown: rows.indices.contains(index) ? rows[index].id : pageId)
     }
     .overlay(alignment: overscroll < 0 ? .leading : .trailing) {
       CloseMarker(travel: abs(overscroll), pointing: overscroll < 0 ? .leading : .trailing)
@@ -74,21 +86,12 @@ struct ArticleScreen: View {
     .sensoryFeedback(.impact(weight: .light), trigger: abs(overscroll) >= closeDistance) {
       _, _ in dragging
     }
-    .onAppear { pageId = state.currentId }
-    .onChange(of: state.currentId) {
-      if !state.currentId.isEmpty, pageId != state.currentId {
-        pageId = state.currentId
-      }
+    .onChange(of: [state.currentId] + rows.map(\.id), initial: true) {
+      arrived = arrived || upToDate
+      turn(rows, shown: pageId)
     }
-    .onChange(of: pageId) { before, after in
-      if let after, after != state.currentId {
-        let index = rows.firstIndex { entry in entry.id == after } ?? 0
-        let previous = rows.firstIndex { entry in entry.id == before } ?? 0
-        app.openEntry(after, heading: index < previous ? -1 : 1)
-      }
-    }
-    .onChange(of: current == nil) {
-      if current == nil {
+    .onChange(of: current == nil && upToDate) { _, gone in
+      if gone {
         app.closeArticle()
       }
     }
@@ -100,6 +103,18 @@ struct ArticleScreen: View {
       if let current {
         ArticleToolbar(entry: current, title: title)
       }
+    }
+  }
+
+  /// The one place where the pager and the reader move each other; see ``PageTurns``.
+  private func turn(_ rows: [Entry], shown: String?) {
+    let move = turns.next(
+      scrolling: scrolling, shown: shown ?? "", rows: rows.map(\.id), drawn: app.state.currentId,
+      open: app.model.state.currentId)
+    switch move {
+    case .stay: break
+    case .show(let id): pageId = id
+    case .open(let id): app.openEntry(id)
     }
   }
 }

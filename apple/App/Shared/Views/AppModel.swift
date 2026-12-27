@@ -239,9 +239,9 @@ final class AppModel {
     Task { await refreshAll() }
   }
 
-  /// Open an article from the list, or from paging down (`heading` 1) or up (-1) the list.
-  func openEntry(_ id: String, heading: Int = 1) {
-    model.open(id, heading: heading)
+  /// Open an article from the list or the pager.
+  func openEntry(_ id: String) {
+    model.open(id)
     if path.last != .article {
       setPath([.list, .article])
     }
@@ -263,7 +263,7 @@ final class AppModel {
     if let index = rows.firstIndex(where: { entry in entry.id == model.state.currentId }),
       rows.indices.contains(index + step)
     {
-      openEntry(rows[index + step].id, heading: step)
+      openEntry(rows[index + step].id)
     } else {
       closeArticle()
     }

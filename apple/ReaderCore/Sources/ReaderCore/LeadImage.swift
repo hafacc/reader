@@ -125,29 +125,26 @@ private func isSecure(_ address: String) -> Bool {
   address.lowercased().hasPrefix("https://")
 }
 
-/// The articles on either side of an open one.
-public struct Neighbors: Sendable, Hashable {
-  /// The next article in the way the reader is moving; nil at the end.
-  public var ahead: Entry?
-  /// The article on the other side; nil at the end.
-  public var behind: Entry?
+/// How many rows from the open article one that is ready is kept, so turning back and forth never
+/// prepares it again.
+public let keepDistance = 2
 
-  /// Neighbors.
-  public init(ahead: Entry?, behind: Entry?) {
-    self.ahead = ahead
-    self.behind = behind
+/// The rows on either side of `openId`, the next one first; none when the list no longer holds it.
+public func neighborsOf(_ rows: [Entry], _ openId: String) -> [Entry] {
+  if let index = rows.firstIndex(where: { row in row.id == openId }) {
+    [index + 1, index - 1].filter(rows.indices.contains).map { position in rows[position] }
+  } else {
+    []
   }
 }
 
-/// The rows on either side of `openId`; `heading` is 1 when moving down the list, -1 when moving
-/// up.
-public func neighborsOf(_ rows: [Entry], _ openId: String, _ heading: Int) -> Neighbors {
-  func row(_ position: Int) -> Entry? {
-    rows.indices.contains(position) ? rows[position] : nil
-  }
+/// The ids of the rows at most ``keepDistance`` from `openId`, itself included; nil when the list no
+/// longer holds it.
+public func withinReach(_ rows: [Entry], _ openId: String) -> Set<String>? {
   if let index = rows.firstIndex(where: { row in row.id == openId }) {
-    return Neighbors(ahead: row(index + heading), behind: row(index - heading))
+    let near = max(0, index - keepDistance)...min(rows.count - 1, index + keepDistance)
+    return Set(rows[near].map(\.id))
   } else {
-    return Neighbors(ahead: nil, behind: nil)
+    return nil
   }
 }

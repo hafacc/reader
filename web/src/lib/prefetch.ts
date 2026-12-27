@@ -39,27 +39,33 @@ export function aheadPictures(
   return pictures.slice(0, limit);
 }
 
-/** Which way the reader last moved through the list: 1 down to the next row, -1 up. */
-export type Heading = 1 | -1;
+/** How many rows from the open article one that is ready is kept, so turning back and forth never prepares it again. */
+export const KEEP_DISTANCE = 2;
 
-/** The rows on either side of the open one: `ahead` in the way the reader is moving. */
-export interface Neighbors<Row> {
-  /** The row the reader reaches next by going on the same way. */
-  ahead: Row | undefined;
-  /** The row the reader came from. */
-  behind: Row | undefined;
-}
-
-/** The open row's neighbors; none when the list no longer holds it. */
+/** The rows on either side of the open one, the next one first; none when the list no longer holds it. */
 export function neighborsOf<Row extends { id: string }>(
   rows: readonly Row[],
   openId: string,
-  heading: Heading,
-): Neighbors<Row> {
+): Row[] {
   const index = rows.findIndex((row) => row.id === openId);
   return index === -1
-    ? { ahead: undefined, behind: undefined }
-    : { ahead: rows[index + heading], behind: rows[index - heading] };
+    ? []
+    : [rows[index + 1], rows[index - 1]].filter((row) => row !== undefined);
+}
+
+/** The ids of the rows at most `KEEP_DISTANCE` from the open one, itself included; undefined when the list no longer holds it. */
+export function withinReach<Row extends { id: string }>(
+  rows: readonly Row[],
+  openId: string,
+): Set<string> | undefined {
+  const index = rows.findIndex((row) => row.id === openId);
+  return index === -1
+    ? undefined
+    : new Set(
+        rows
+          .slice(Math.max(0, index - KEEP_DISTANCE), index + KEEP_DISTANCE + 1)
+          .map((row) => row.id),
+      );
 }
 
 declare global {
@@ -75,39 +81,59 @@ export function savingData(): boolean {
 }
 
 /**
- * Pictures of neighboring articles fetched ahead at low priority, without a
- * referrer, as the article itself would load them. Each call replaces the
- * pictures of the last, stopping any still loading.
+ * Pictures of articles near the open one, fetched ahead at low priority,
+ * without a referrer, as the article itself would load them. Each is fetched
+ * once and held while it is wanted, so an article turned back to shows it at once.
  */
 export class PictureFetcher {
-  private loading: HTMLImageElement[] = [];
+  private loading = new Map<string, HTMLImageElement>();
 
-  /** Fetch these pictures ahead, dropping the ones asked for before. */
-  replace(pictures: readonly AheadPicture[]): void {
-    this.clear();
+  /** Fetch these pictures ahead; ones asked for before go on if still wanted, and stop if not. */
+  want(pictures: readonly AheadPicture[]): void {
     if (typeof Image !== "undefined" && !savingData()) {
-      this.loading = pictures.map(({ src, srcset }) => {
-        const image = new Image();
-        image.referrerPolicy = "no-referrer";
-        image.decoding = "async";
-        image.setAttribute("fetchpriority", "low");
-        if (srcset !== "") {
-          image.srcset = srcset;
+      const wanted = new Map<string, HTMLImageElement>();
+      for (const picture of pictures) {
+        const key = `${picture.src} ${picture.srcset}`;
+        wanted.set(
+          key,
+          wanted.get(key) ?? this.loading.get(key) ?? fetchPicture(picture),
+        );
+      }
+      for (const [key, image] of this.loading) {
+        if (!wanted.has(key)) {
+          stopPicture(image);
         }
-        if (src !== "") {
-          image.src = src;
-        }
-        return image;
-      });
+      }
+      this.loading = wanted;
+    } else {
+      this.clear();
     }
   }
 
   /** Stop fetching every picture asked for. */
   clear(): void {
-    for (const image of this.loading) {
-      image.removeAttribute("srcset");
-      image.removeAttribute("src");
+    for (const image of this.loading.values()) {
+      stopPicture(image);
     }
-    this.loading = [];
+    this.loading.clear();
   }
+}
+
+function fetchPicture({ src, srcset }: AheadPicture): HTMLImageElement {
+  const image = new Image();
+  image.referrerPolicy = "no-referrer";
+  image.decoding = "async";
+  image.setAttribute("fetchpriority", "low");
+  if (srcset !== "") {
+    image.srcset = srcset;
+  }
+  if (src !== "") {
+    image.src = src;
+  }
+  return image;
+}
+
+function stopPicture(image: HTMLImageElement): void {
+  image.removeAttribute("srcset");
+  image.removeAttribute("src");
 }

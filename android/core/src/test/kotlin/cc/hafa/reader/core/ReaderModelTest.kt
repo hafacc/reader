@@ -3,9 +3,11 @@ package cc.hafa.reader.core
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
+import cc.hafa.reader.core.sync.LocalChange
 import cc.hafa.reader.core.sync.RemoteChange
 import cc.hafa.reader.core.sync.SavedSettings
 import cc.hafa.reader.core.sync.SyncReport
+import cc.hafa.reader.core.sync.SyncSink
 import cc.hafa.reader.core.sync.SyncStatus
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -25,6 +27,28 @@ internal fun rss(title: String, vararg items: String): String =
             "<item><title>$item</title><guid>$item</guid><pubDate>Tue, 06 Oct 2026 09:14:00 GMT</pubDate>" +
                 "<description>About $item</description></item>"
         } + "</channel></rss>"
+
+/** An account whose bodies arrive only when [answer] says so; [asked] lists the hashes asked for. */
+private class DownloadingSink : SyncSink {
+    val asked = mutableListOf<String>()
+    private var arrived = CompletableDeferred<Unit>()
+
+    /** Let everything asked for so far arrive. */
+    fun answer() {
+        arrived.complete(Unit)
+        arrived = CompletableDeferred()
+    }
+
+    override fun queue(change: LocalChange) = Unit
+
+    override suspend fun fetchBody(hash: String): String {
+        asked.add(hash)
+        arrived.await()
+        return "<p>$hash</p>"
+    }
+
+    override fun restoreBody(hash: String, text: String) = Unit
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReaderModelTest {
@@ -558,16 +582,77 @@ class ReaderModelTest {
         model.addPictured()
         model.setUnreadOnly(false)
         val middle = model.view().visible[1]
-        model.open(middle.id, heading = 1)
+        model.open(middle.id)
         runCurrent()
-        val (ahead, behind) = neighborsOf(model.view().visible, middle.id, 1)
-        assertEquals(listOf("day 6", "day 8"), listOf(ahead!!.title, behind!!.title))
+        val (ahead, behind) = neighborsOf(model.view().visible, middle.id)
+        assertEquals(listOf("day 6", "day 8"), listOf(ahead.title, behind.title))
         assertEquals(setOf(ahead.id, behind.id), model.state.value.aheadBodies.keys)
         assertTrue("Day 6" in model.state.value.aheadBodies.getValue(ahead.id))
-        assertEquals(listOf("https://p.example/6.png", "https://p.example/8.png"), model.state.value.aheadPictures)
+        assertEquals(
+            mapOf(ahead.id to listOf("https://p.example/6.png"), behind.id to listOf("https://p.example/8.png")),
+            model.state.value.aheadPictures,
+        )
         model.close()
         assertTrue(model.state.value.aheadBodies.isEmpty())
         assertTrue(model.state.value.aheadPictures.isEmpty())
+    }
+
+    @Test
+    fun `going back and forth never leaves an article seen before without its body`() = runTest {
+        val model = model()
+        model.addPictured()
+        model.setUnreadOnly(false)
+        val (first, second, third) = model.view().visible.map { entry -> entry.id }
+        fun ready(id: String) = model.state.value.let { state -> if (state.bodyId == id) state.body else state.aheadBodies[id] }
+        model.open(first)
+        runCurrent()
+        for ((next, seen) in listOf(second to listOf(first, second), third to listOf(first, second, third), second to listOf(first, second, third))) {
+            val pictures = model.state.value.aheadPictures.keys
+            model.open(next)
+            // before anything more is read
+            assertEquals(next, model.state.value.bodyId)
+            assertTrue(seen.all { id -> ready(id)?.contains("Day") == true })
+            assertTrue(model.state.value.aheadPictures.keys.containsAll(pictures))
+            runCurrent()
+            assertTrue(seen.all { id -> ready(id)?.contains("Day") == true })
+        }
+    }
+
+    @Test
+    fun `bodies on both sides are downloaded once each, however the reader turns`() = runTest {
+        val model = model()
+        model.addWithItems("https://a.example/feed")
+        val feed = model.state.value.feeds.single()
+        model.select(Selection.All)
+        val sink = DownloadingSink()
+        model.sync = sink
+        val shared = (1..5).map { day -> article("$day", feed.id, now - day).copy(bodyHash = "hash$day") }
+        model.syncHost.apply(RemoteChange(entries = shared))
+        model.open("2")
+        runCurrent()
+        assertEquals(listOf("hash2"), sink.asked)
+        sink.answer()
+        runCurrent()
+        assertEquals(listOf("hash2", "hash3", "hash1"), sink.asked)
+        // turning before they arrive neither stops nor repeats them
+        model.open("3")
+        runCurrent()
+        assertEquals(listOf("hash2", "hash3", "hash1"), sink.asked)
+        sink.answer()
+        runCurrent()
+        assertEquals(listOf("hash2", "hash3", "hash1", "hash4"), sink.asked)
+        sink.answer()
+        for (id in listOf("2", "1", "2", "3", "4")) {
+            model.open(id)
+            runCurrent()
+            sink.answer()
+        }
+        assertEquals(listOf("hash2", "hash3", "hash1", "hash4", "hash5"), sink.asked)
+        assertEquals(sink.asked.size, sink.asked.toSet().size)
+        saving = true
+        model.open("5")
+        runCurrent()
+        assertTrue("hash5" in model.state.value.body)
     }
 
     @Test
@@ -578,7 +663,7 @@ class ReaderModelTest {
         model.open(model.view().visible.first().id)
         runCurrent()
         assertEquals(1, model.state.value.aheadBodies.size)
-        assertEquals(emptyList(), model.state.value.aheadPictures)
+        assertEquals(emptyMap(), model.state.value.aheadPictures)
     }
 
     @Test

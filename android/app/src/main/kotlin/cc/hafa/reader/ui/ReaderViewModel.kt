@@ -265,9 +265,16 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Open an article from the list, or from the pager moving down ([heading] 1) or up (-1) the list. */
-    fun openEntry(id: String, heading: Int = 1) {
-        model.open(id, heading)
+    /** The id of the open article, as the reader has it now; empty for none. */
+    val openId: String
+        get() = model.state.value.currentId
+
+    /** Whether [snapshot], worked out behind the reader, already names the article open now. */
+    fun isUpToDate(snapshot: Snapshot): Boolean = snapshot.state.currentId == openId
+
+    /** Open an article from the list or the pager. */
+    fun openEntry(id: String) {
+        model.open(id)
         detail = Detail.Article
         screen = Screen.Detail
     }

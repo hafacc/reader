@@ -58,10 +58,10 @@ import { compareEntries } from "./order.ts";
 import {
   type AheadPicture,
   aheadPictures,
-  type Heading,
   neighborsOf,
   PictureFetcher,
   savingData,
+  withinReach,
 } from "./prefetch.ts";
 import {
   type ReadingFont,
@@ -459,7 +459,7 @@ export class Reader {
   currentId = $state("");
   /** Sanitized HTML of the open entry. */
   body = $state("");
-  /** Sanitized HTML of the open entry's neighbors, by entry id, ready before either is opened. */
+  /** Sanitized HTML of entries near the open one, by entry id: its neighbors, ready before either is opened, and ones already shown. */
   aheadBodies = $state<Record<string, string>>({});
   /** Whether stored data has been read. */
   loaded = $state(false);
@@ -521,8 +521,10 @@ export class Reader {
   private overdueTimer: ReturnType<typeof setTimeout> | undefined;
   /** Bodies kept in memory when there is no database. */
   private readonly memoryBodies = new Map<string, string>();
-  /** Pictures of the open entry's neighbors, fetched ahead so stepping shows them at once. */
-  private readonly neighborPictures = new PictureFetcher();
+  /** First pictures of those entries, by entry id. */
+  private readonly nearPictures = new Map<string, AheadPicture[]>();
+  /** Fetches those pictures ahead, so stepping either way shows them at once. */
+  private readonly pictureFetcher = new PictureFetcher();
   /** Bodies being read or downloaded, by entry id, so one is never downloaded twice at once. */
   private readonly loadingBodies = new Map<string, Promise<string>>();
   /** Refreshes under way; they can overlap. */
@@ -1765,13 +1767,16 @@ export class Reader {
   /**
    * Open an entry. The one that was open is marked read now, since it has been
    * left; the new one is marked only when it is left in turn, so an article
-   * that fails to show is never counted as read.
+   * that fails to show is never counted as read. The one just left stays
+   * ready, so going back shows it at once.
    */
-  async open(id: string, heading: Heading = 1): Promise<void> {
+  async open(id: string): Promise<void> {
     const previous = this.currentId === id ? undefined : this.current;
+    if (this.currentId !== "" && this.body !== "") {
+      this.aheadBodies[this.currentId] = this.body;
+    }
     this.currentId = id;
     this.body = this.aheadBodies[id] ?? "";
-    this.neighborPictures.clear();
     if (previous) {
       await this.leave(previous);
     }
@@ -1783,7 +1788,7 @@ export class Reader {
       }
       if (this.currentId === id) {
         this.body = this.rendered(entry, html);
-        logFailure(this.prepareNeighbors(id, heading));
+        logFailure(this.prepareNeighbors(id));
       }
     }
   }
@@ -1798,52 +1803,60 @@ export class Reader {
   }
 
   /**
-   * Ready the bodies and first pictures of the entries on either side of the
-   * open one. The body of the one ahead, in the way the reader is moving, is
-   * downloaded and kept when the device lacks it, signed in and not saving
-   * data; the one behind uses only a body on this device.
+   * Drop what is ready but more than `KEEP_DISTANCE` from the open entry, and
+   * ready the bodies and first pictures of the entries on either side of it.
+   * A body this device lacks is downloaded and kept, signed in and not saving
+   * data.
    */
-  private async prepareNeighbors(id: string, heading: Heading): Promise<void> {
-    const { ahead, behind } = neighborsOf(this.visible, id, heading);
-    const download = this.sync.signedIn && !savingData();
-    const neighbors = [ahead, behind];
-    const bodies = await Promise.all([
-      this.neighborBody(ahead, download),
-      this.neighborBody(behind, false),
-    ]);
-    if (this.currentId === id) {
-      const ready: Record<string, string> = {};
-      const pictures: AheadPicture[] = [];
-      for (const [position, neighbor] of neighbors.entries()) {
-        if (neighbor !== undefined) {
-          const html = bodies[position] ?? "";
-          const shown = this.rendered(neighbor, html);
-          // a summary that a downloaded body will replace is not shown ahead, so the page does not change under the reader
-          if (html !== "" || neighbor.bodyHash === "") {
-            ready[neighbor.id] = shown;
-          }
-          pictures.push(...aheadPictures(neighbor.imageUrl, shown));
+  private async prepareNeighbors(id: string): Promise<void> {
+    const rows = this.visible;
+    const reach = withinReach(rows, id);
+    if (reach) {
+      this.aheadBodies = Object.fromEntries(
+        Object.entries(this.aheadBodies).filter(([key]) => reach.has(key)),
+      );
+      for (const key of this.nearPictures.keys()) {
+        if (!reach.has(key)) {
+          this.nearPictures.delete(key);
         }
       }
-      this.aheadBodies = ready;
-      this.neighborPictures.replace(pictures);
+    }
+    this.fetchPictures();
+    await Promise.all(
+      neighborsOf(rows, id).map((neighbor) =>
+        this.prepareNeighbor(id, neighbor),
+      ),
+    );
+  }
+
+  /** Ready one neighbor of the open entry `openId`. */
+  private async prepareNeighbor(openId: string, entry: Entry): Promise<void> {
+    if (!(entry.id in this.aheadBodies && this.nearPictures.has(entry.id))) {
+      const download = this.sync.signedIn && !savingData();
+      const html = await (download
+        ? this.bodyOf(entry)
+        : this.storedBody(entry.id));
+      if (this.currentId === openId) {
+        const shown = this.rendered(entry, html);
+        // a summary shows ahead only when no body will replace it, so the page does not change under the reader
+        if (html !== "" || entry.bodyHash === "" || download) {
+          this.aheadBodies[entry.id] = shown;
+        }
+        this.nearPictures.set(entry.id, aheadPictures(entry.imageUrl, shown));
+        this.fetchPictures();
+      }
     }
   }
 
-  /** A neighbor's body, downloaded and kept only when `download` allows. */
-  private neighborBody(
-    entry: Entry | undefined,
-    download: boolean,
-  ): Promise<string> {
-    let body: Promise<string>;
-    if (entry === undefined) {
-      body = Promise.resolve("");
-    } else if (download) {
-      body = this.bodyOf(entry);
-    } else {
-      body = this.storedBody(entry.id);
-    }
-    return body;
+  private fetchPictures(): void {
+    this.pictureFetcher.want([...this.nearPictures.values()].flat());
+  }
+
+  /** Forget everything ready near the open entry. */
+  private clearNear(): void {
+    this.aheadBodies = {};
+    this.nearPictures.clear();
+    this.pictureFetcher.clear();
   }
 
   /** An entry's body from this device, else downloaded and kept; empty when there is none. */
@@ -1874,8 +1887,7 @@ export class Reader {
     const previous = this.current;
     this.currentId = "";
     this.body = "";
-    this.aheadBodies = {};
-    this.neighborPictures.clear();
+    this.clearNear();
     if (previous) {
       await this.leave(previous);
     }
@@ -1896,7 +1908,7 @@ export class Reader {
       next = rows[target];
     }
     if (next) {
-      await this.open(next.id, delta < 0 ? -1 : 1);
+      await this.open(next.id);
     } else if (index !== -1) {
       await this.close();
     }
@@ -2075,8 +2087,7 @@ export class Reader {
     this.keptUnread.clear();
     this.currentId = "";
     this.body = "";
-    this.aheadBodies = {};
-    this.neighborPictures.clear();
+    this.clearNear();
     this.feeds = [];
     this.entries = [];
     this.settings = {};
