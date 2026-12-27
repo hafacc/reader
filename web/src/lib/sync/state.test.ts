@@ -4,6 +4,7 @@ import {
   listenFrom,
   needsChoice,
   parseState,
+  pendingToSave,
   stateAfterStop,
   stateKey,
 } from "./state.ts";
@@ -76,4 +77,10 @@ describe("stopping", () => {
       stampedDays: 0,
     });
   });
+});
+
+test("what another tab still has to upload stays saved", () => {
+  expect(pendingToSave(["a", "b"], ["a"], ["c"])).toEqual(["b", "c"]);
+  // uploaded by the other tab meanwhile
+  expect(pendingToSave([], ["a"], ["a", "c"])).toEqual(["c"]);
 });

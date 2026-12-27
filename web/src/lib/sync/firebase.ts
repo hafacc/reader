@@ -112,6 +112,7 @@ import {
   listenFrom,
   needsChoice,
   parseState,
+  pendingToSave,
   type SyncState,
   stateAfterStop,
   stateKey,
@@ -254,6 +255,8 @@ class Session {
   private readonly host: SyncHost;
   private readonly onStatus: () => void;
   private readonly state: SyncState;
+  /** The entries to upload as this tab last saved them. */
+  private savedPending: readonly string[];
   private readonly stops: Unsubscribe[] = [];
   private readonly outbox = new Outbox();
   private readonly checkedBodies = new Set<string>();
@@ -297,6 +300,7 @@ class Session {
     this.host = host;
     this.onStatus = onStatus;
     this.state = parseState(this.loadState());
+    this.savedPending = this.state.pending;
     this.subscriptionsReconciled = false;
     this.settingsReconciled = false;
     this.stopped = false;
@@ -565,7 +569,18 @@ class Session {
       return;
     }
     try {
-      localStorage.setItem(stateKey(this.uid), JSON.stringify(this.state));
+      // another open tab saves its own uploads to do here too
+      const saved = parseState(localStorage.getItem(stateKey(this.uid)));
+      const pending = pendingToSave(
+        saved.pending,
+        this.savedPending,
+        this.state.pending,
+      );
+      this.savedPending = this.state.pending;
+      localStorage.setItem(
+        stateKey(this.uid),
+        JSON.stringify({ ...this.state, pending }),
+      );
     } catch {
       // storage can be blocked; progress is then redone next time
     }

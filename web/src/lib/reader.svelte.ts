@@ -74,6 +74,7 @@ import { bodyMayBeGone } from "./sync/documents.ts";
 import type { LocalData, RemoteChange } from "./sync/host.ts";
 import { FEED_TOMBSTONE, SETTINGS_TOMBSTONE } from "./sync/merge.ts";
 import { Sync } from "./sync.svelte.ts";
+import { inTurn, type TabNews, Tabs } from "./tabs.ts";
 import { trackMessages } from "./track.ts";
 import type { Entry, Feed, SavedSettings, Selection } from "./types.ts";
 import { isWebAddress, normalizeUrl } from "./urls.ts";
@@ -428,6 +429,14 @@ export interface ArticleFilters {
   topics: string[][];
 }
 
+/** Whether two copies of a feed say the same. */
+function sameFields(first: Feed, second: Feed): boolean {
+  const other = new Map<string, unknown>(Object.entries(second));
+  return Object.entries(first).every(
+    ([key, value]) => other.get(key) === value,
+  );
+}
+
 /** Everything the interface shows, and the actions that change it. */
 export class Reader {
   /** Subscribed feeds. */
@@ -517,6 +526,8 @@ export class Reader {
   });
 
   private db: Database | undefined;
+  /** The other open tabs, which share the database. */
+  private tabs: Tabs | undefined;
   private noticeTimer: ReturnType<typeof setTimeout> | undefined;
   private overdueTimer: ReturnType<typeof setTimeout> | undefined;
   /** Bodies kept in memory when there is no database. */
@@ -1077,9 +1088,142 @@ export class Reader {
     this.freezeOrder();
     this.loaded = true;
     if (this.db) {
+      this.tabs = new Tabs((news) => logFailure(this.hearTab(news)));
       this.sync.resume();
     }
     await this.connect();
+  }
+
+  /** Take in what another tab stored. */
+  private async hearTab(news: TabNews): Promise<void> {
+    if (news.kind === "lists") {
+      await this.takeLists();
+    } else {
+      await this.takeEntries((await this.db?.entriesWith(news.ids)) ?? []);
+    }
+  }
+
+  /** Bring the feeds up to date with the ones stored, which another tab may have changed. */
+  private async takeFeeds(): Promise<void> {
+    if (this.db) {
+      // one added or changed here while the others are read is not in what is read
+      const before = new Set(this.feeds.map((feed) => feed.id));
+      const stored = new Map(
+        (await this.db.loadFeeds()).map((feed) => [feed.id, feed]),
+      );
+      const added = [...stored.values()].filter((feed) => !before.has(feed.id));
+      const entries = await this.db.entriesOf(added.map((feed) => feed.id));
+      const known = new Set(this.feeds.map((feed) => feed.id));
+      const gone = new Set([...before].filter((id) => !stored.has(id)));
+      const fresh = added.filter((feed) => !known.has(feed.id));
+      const changed = new Set<string>();
+      for (const feed of this.feeds) {
+        const other = stored.get(feed.id);
+        if (
+          other !== undefined &&
+          other.updatedAt >= feed.updatedAt &&
+          !sameFields(other, feed)
+        ) {
+          changed.add(feed.id);
+        }
+      }
+      // every list is worked out again when the feeds are replaced, so only when they differ
+      if (fresh.length + gone.size + changed.size > 0) {
+        const arrived = this.holdLists();
+        this.feeds = [
+          ...this.feeds
+            .filter((feed) => !gone.has(feed.id))
+            .map((feed) =>
+              changed.has(feed.id) ? (stored.get(feed.id) ?? feed) : feed,
+            ),
+          ...fresh,
+        ];
+        if (gone.size > 0) {
+          this.entries = this.entries.filter(
+            (entry) => !gone.has(entry.feedId),
+          );
+          this.select(this.selection);
+        }
+        arrived();
+      }
+      await this.takeEntries(entries);
+    }
+  }
+
+  /** Bring the feeds, view settings and removals up to date with what is stored. */
+  private async takeLists(): Promise<void> {
+    await this.takeFeeds();
+    if (this.db) {
+      await this.takeSettings(this.db);
+      await this.takeRemovals(this.db);
+    }
+  }
+
+  private async takeSettings(db: Database): Promise<void> {
+    const before = Object.keys(this.settings);
+    const stored = await db.loadSettings();
+    for (const [key, saved] of Object.entries(stored)) {
+      if (saved.updatedAt >= (this.settings[key]?.updatedAt ?? 0)) {
+        this.settings[key] = { ...DEFAULT_SETTINGS, ...saved };
+      }
+    }
+    for (const key of before) {
+      if (!(key in stored)) {
+        delete this.settings[key];
+      }
+    }
+  }
+
+  private async takeRemovals(db: Database): Promise<void> {
+    const before = new Set(this.tombstones.keys());
+    const stored = await db.loadTombstones();
+    for (const [key, when] of this.tombstones) {
+      if (!(before.has(key) || stored.has(key))) {
+        stored.set(key, when);
+      }
+    }
+    this.tombstones = stored;
+  }
+
+  /** Take in entries as stored, all but those changed here since; one read in another tab stays listed until the view changes. */
+  private async takeEntries(stored: readonly Entry[]): Promise<void> {
+    const feedIds = new Set(this.feeds.map((feed) => feed.id));
+    if (stored.some((entry) => !feedIds.has(entry.feedId))) {
+      await this.takeFeeds();
+    }
+    const followed = new Set(this.feeds.map((feed) => feed.id));
+    const byId = new Map(
+      stored
+        .filter((entry) => followed.has(entry.feedId))
+        .map((entry) => [entry.id, entry]),
+    );
+    if (byId.size > 0) {
+      this.pinRead([...byId.values()]);
+      const arrived = this.holdLists();
+      const known = new Set(this.entries.map((entry) => entry.id));
+      this.entries = [
+        ...this.entries.map((entry) => {
+          const other = byId.get(entry.id);
+          return other !== undefined && other.updatedAt >= entry.updatedAt
+            ? other
+            : entry;
+        }),
+        ...[...byId.values()].filter((entry) => !known.has(entry.id)),
+      ];
+      arrived();
+    }
+  }
+
+  /** Keep listed the shown entries that `arriving` marks read, until the view changes. */
+  private pinRead(arriving: readonly Entry[]): void {
+    const shown = new Set(this.visible.map((entry) => entry.id));
+    const read = arriving.filter((entry) => entry.read && shown.has(entry.id));
+    if (read.length > 0) {
+      this.pinned = {
+        ...this.pinned,
+        ...Object.fromEntries(read.map((entry) => [entry.id, true])),
+      };
+    }
   }
 
   /** Show `text` as a notice for a few seconds. */
@@ -1198,6 +1342,7 @@ export class Reader {
       this.feeds = [...this.feeds, feed];
       await this.db?.putFeed($state.snapshot(feed));
       await this.forget([`${FEED_TOMBSTONE}${id}`]);
+      this.tabs?.tell({ kind: "lists" });
       this.sync.queue({ feeds: [feed] });
       await this.ingest(feed, found.parsed);
       this.select({ kind: "feed", id });
@@ -1276,6 +1421,7 @@ export class Reader {
       added.map((feed) => this.db?.putFeed($state.snapshot(feed))),
     );
     await this.forget(added.map((feed) => `${FEED_TOMBSTONE}${feed.id}`));
+    this.tabs?.tell({ kind: "lists" });
     this.sync.queue({ feeds: added });
     await this.trackFeeds();
     if (added.length > 0) {
@@ -1438,6 +1584,7 @@ export class Reader {
     this.settings[key] = next;
     await this.db?.putSettings(key, $state.snapshot(next));
     await this.forget([`${SETTINGS_TOMBSTONE}${key}`]);
+    this.tabs?.tell({ kind: "lists" });
     this.sync.queue({ settings: new Map([[key, next]]) });
   }
 
@@ -1698,7 +1845,7 @@ export class Reader {
     if (feed && title !== "") {
       feed.title = title;
       feed.renamed = true;
-      await this.saveFeeds([feed]);
+      await this.saveFeeds([feed], ["title", "renamed"]);
     }
   }
 
@@ -1716,13 +1863,14 @@ export class Reader {
       for (const feed of moved) {
         feed.folder = to;
       }
-      await this.saveFeeds(moved);
+      await this.saveFeeds(moved, ["folder"]);
       const old = this.settings[`folder:${from}`];
       if (old && !this.settings[`folder:${to}`]) {
         const copied: SavedSettings = { ...old, updatedAt: Date.now() };
         this.settings[`folder:${to}`] = copied;
         await this.db?.putSettings(`folder:${to}`, $state.snapshot(copied));
         await this.forget([`${SETTINGS_TOMBSTONE}folder:${to}`]);
+        this.tabs?.tell({ kind: "lists" });
         this.sync.queue({ settings: new Map([[`folder:${to}`, copied]]) });
       }
       await this.removeSettings(`folder:${from}`);
@@ -1736,7 +1884,7 @@ export class Reader {
     for (const feed of moved) {
       feed.folder = "";
     }
-    await this.saveFeeds(moved);
+    await this.saveFeeds(moved, ["folder"]);
     await this.removeSettings(`folder:${name}`);
     this.select({ kind: "all" });
   }
@@ -1749,7 +1897,7 @@ export class Reader {
       const icon = await this.findIcon(feed.siteUrl || feed.url);
       if (icon !== "" && icon !== feed.icon) {
         feed.icon = icon;
-        await this.db?.putFeed($state.snapshot(feed));
+        await this.db?.patchFeeds([{ id, fields: { icon } }]);
       }
     }
   }
@@ -1759,7 +1907,7 @@ export class Reader {
     const feed = this.feeds.find((candidate) => candidate.id === id);
     if (feed) {
       feed.folder = folder.trim();
-      await this.saveFeeds([feed]);
+      await this.saveFeeds([feed], ["folder"]);
       this.select(this.selection);
     }
   }
@@ -2012,6 +2160,7 @@ export class Reader {
     this.feeds = this.feeds.filter((feed) => feed.id !== id);
     this.entries = this.entries.filter((entry) => entry.feedId !== id);
     await this.remember(new Map([[`${FEED_TOMBSTONE}${id}`, when]]));
+    this.tabs?.tell({ kind: "lists" });
     this.select(this.selection);
     await this.trackFeeds();
   }
@@ -2040,16 +2189,7 @@ export class Reader {
       );
     }
     if (change.entries.length > 0) {
-      const shown = new Set(this.visible.map((entry) => entry.id));
-      const readElsewhere = change.entries.filter(
-        (entry) => entry.read && shown.has(entry.id),
-      );
-      if (readElsewhere.length > 0) {
-        this.pinned = {
-          ...this.pinned,
-          ...Object.fromEntries(readElsewhere.map((entry) => [entry.id, true])),
-        };
-      }
+      this.pinRead(change.entries);
       const byId = new Map(change.entries.map((entry) => [entry.id, entry]));
       const known = new Set(this.entries.map((entry) => entry.id));
       this.entries = [
@@ -2073,6 +2213,9 @@ export class Reader {
     await this.forget(forgotten);
     await this.clearViewFilters();
     arrived();
+    if (change.feeds.length + change.settings.size > 0) {
+      this.tabs?.tell({ kind: "lists" });
+    }
     if (change.feeds.length > 0) {
       await this.markHttpFeeds();
       this.select(this.selection);
@@ -2083,6 +2226,7 @@ export class Reader {
   /** Remove every feed, entry, body, setting and tombstone on this device. */
   private async clearLocal(): Promise<void> {
     await this.db?.clear();
+    this.tabs?.tell({ kind: "lists" });
     this.memoryBodies.clear();
     this.keptUnread.clear();
     this.currentId = "";
@@ -2102,39 +2246,63 @@ export class Reader {
     await this.trackFeeds();
   }
 
-  /** Save feeds whose synced fields changed, and send them. */
-  private async saveFeeds(feeds: Feed[]): Promise<void> {
+  /** Save the fields the person changed of these feeds, and send them. */
+  private async saveFeeds(
+    feeds: Feed[],
+    fields: readonly (keyof Feed)[],
+  ): Promise<void> {
     const now = Date.now();
     for (const feed of feeds) {
       feed.updatedAt = now;
     }
-    await Promise.all(
-      feeds.map((feed) => this.db?.putFeed($state.snapshot(feed))),
-    );
+    await this.patchStored(feeds, [...fields, "updatedAt"]);
+    this.tabs?.tell({ kind: "lists" });
     this.sync.queue({ feeds });
+  }
+
+  /** Save only these fields of feeds, so one another tab changed stays. */
+  private async patchStored(
+    feeds: readonly Feed[],
+    fields: readonly (keyof Feed)[],
+  ): Promise<void> {
+    await this.db?.patchFeeds(
+      feeds.map((feed) => ({
+        id: feed.id,
+        fields: Object.fromEntries(fields.map((field) => [field, feed[field]])),
+      })),
+    );
   }
 
   /**
    * Change the read or starred marks of entries: each is replaced by an
-   * updated copy, so every list showing it redraws, then saved and sent.
+   * updated copy, so every list showing it redraws, then saved and sent. Only
+   * the marks changed here are saved over the stored entry, so one set in
+   * another tab stays.
    */
   private async saveMarks(
     entries: readonly Entry[],
-    change: (entry: Entry) => Partial<Entry>,
+    change: (entry: Entry) => Partial<Pick<Entry, "read" | "starred">>,
   ): Promise<void> {
     const now = Date.now();
-    const updated = new Map(
-      entries.map((entry) => [
-        entry.id,
-        { ...entry, ...change(entry), updatedAt: now },
-      ]),
+    const marks = new Map(
+      entries.map((entry) => [entry.id, { ...change(entry), updatedAt: now }]),
     );
-    this.entries = this.entries.map((entry) => updated.get(entry.id) ?? entry);
-    const saved = [...updated.values()];
+    this.entries = this.entries.map((entry) => {
+      const mark = marks.get(entry.id);
+      return mark === undefined ? entry : { ...entry, ...mark };
+    });
+    // the marks are already shown, so the account gets them even if this device could not keep them
+    let saved: Entry[] = entries.map((entry) => ({
+      ...entry,
+      ...marks.get(entry.id),
+    }));
     try {
-      await this.db?.updateEntries(saved);
+      if (this.db) {
+        saved = await this.db.markEntries(marks);
+        await this.takeEntries(saved);
+        this.tabs?.tell({ kind: "entries", ids: saved.map(({ id }) => id) });
+      }
     } finally {
-      // the marks are already shown, so the account gets them even if this device could not keep them
       this.sync.queue({ entries: saved });
     }
   }
@@ -2146,6 +2314,7 @@ export class Reader {
       delete this.settings[key];
       await this.db?.deleteSettings(key);
       await this.remember(new Map([[`${SETTINGS_TOMBSTONE}${key}`, now]]));
+      this.tabs?.tell({ kind: "lists" });
       this.sync.queue({ removedSettings: new Map([[key, now]]) });
     }
   }
@@ -2374,9 +2543,7 @@ export class Reader {
         changed.push(feed);
       }
     }
-    await Promise.all(
-      changed.map((feed) => this.db?.putFeed($state.snapshot(feed))),
-    );
+    await this.patchStored(changed, ["error"]);
   }
 
   /**
@@ -2449,7 +2616,10 @@ export class Reader {
       }
     }
     if (moved.length > 0) {
-      await this.saveFeeds(moved.map(({ feed }) => feed));
+      await this.saveFeeds(
+        moved.map(({ feed }) => feed),
+        ["url", "error", "lastFetched"],
+      );
       for (const { feed, match } of moved) {
         // biome-ignore lint/performance/noAwaitInLoops: one feed at a time so no entry is added twice
         await this.ingest(feed, match.feed);
@@ -2536,31 +2706,47 @@ export class Reader {
       const arrived = this.holdLists();
       this.entries = [...this.entries, ...added];
       arrived();
+      let fresh = added;
       try {
-        await this.saveNew(added, found.bodies);
+        fresh = await this.saveNew(added, found.bodies);
       } catch (error) {
         // unsaved entries must not look known, or the next drain skips them for good
         const unsaved = new Set(added.map((entry) => entry.id));
         this.entries = this.entries.filter((entry) => !unsaved.has(entry.id));
         throw error;
       }
-      this.sync.queue({ added });
+      if (fresh.length > 0) {
+        this.tabs?.tell({ kind: "entries", ids: fresh.map(({ id }) => id) });
+        this.sync.queue({ added: fresh });
+      }
     }
     return added.length;
   }
 
-  /** Save new entries and their bodies, in memory when there is no database. */
+  /**
+   * Save new entries and their bodies, in memory when there is no database;
+   * the ones that were new. One another tab stored first is taken as it
+   * stands there, and one whose feed it removed goes.
+   */
   private async saveNew(
     entries: Entry[],
     bodies: ReadonlyMap<string, string>,
-  ): Promise<void> {
+  ): Promise<Entry[]> {
+    let fresh = entries;
     if (this.db) {
-      await this.db.putEntries(entries, bodies);
+      const { stored, dropped } = await this.db.putEntries(entries, bodies);
+      const known = new Set(stored.map((entry) => entry.id));
+      fresh = entries.filter(({ id }) => !(known.has(id) || dropped.has(id)));
+      if (dropped.size > 0) {
+        this.entries = this.entries.filter((entry) => !dropped.has(entry.id));
+      }
+      await this.takeEntries(stored);
     } else {
       for (const entry of entries) {
         this.memoryBodies.set(entry.id, bodies.get(entry.id) ?? "");
       }
     }
+    return fresh;
   }
 
   /** An entry's stored body; empty when there is none. */
@@ -2580,7 +2766,8 @@ export class Reader {
   }
 
   private drainExtension(): Promise<void> {
-    this.draining ??= this.drainOnce().finally(() => {
+    // one tab at a time, so what one takes and acknowledges is stored before another asks
+    this.draining ??= inTurn(() => this.drainOnce()).finally(() => {
       this.draining = undefined;
     });
     return this.draining;
@@ -2602,6 +2789,8 @@ export class Reader {
       ? await this.extension.send({ type: "drain" })
       : undefined;
     if (response?.type === "drained") {
+      // a feed added in another tab must be known here before its articles are acknowledged
+      await this.takeFeeds();
       const known = new Set(this.entries.map((entry) => entry.id));
       const found: PreparedEntries = { entries: [], bodies: new Map() };
       for (const pulled of response.pulled) {
@@ -2646,7 +2835,8 @@ export class Reader {
       feed.siteUrl = upgradedAddress(pulled.feed.siteUrl) || feed.siteUrl;
       feed.icon = upgradedAddress(pulled.feed.iconUrl) || feed.icon;
       if ([feed.title, feed.siteUrl, feed.icon].join("\n") !== before) {
-        await this.db?.putFeed($state.snapshot(feed));
+        await this.patchStored([feed], ["title", "siteUrl", "icon"]);
+        this.tabs?.tell({ kind: "lists" });
       }
     }
     return prepared;
@@ -2671,9 +2861,7 @@ export class Reader {
       }
     }
     this.watchOverdue(overdueAt(nextChecks));
-    await Promise.all(
-      changed.map((feed) => this.db?.putFeed($state.snapshot(feed))),
-    );
+    await this.patchStored(changed, ["lastFetched", "error"]);
   }
 
   /** Set `overdue` from whether `when` has passed, and again once it does; one timer however many feeds. */
@@ -2699,19 +2887,27 @@ export class Reader {
     firstChecks = new Map<string, FetchOutcome>(),
   ): Promise<void> {
     if (this.extension.version) {
-      const withEntries = new Set(this.entries.map((entry) => entry.feedId));
-      // a plain http feed is never fetched; its https address is tried apart from the schedule
-      const feeds: TrackedFeed[] = this.feeds
-        .filter((feed) => !isPlainHttp(feed.url))
-        .map((feed) => ({
-          id: feed.id,
-          url: feed.url,
-          empty: !withEntries.has(feed.id),
-        }));
-      for (const message of trackMessages(feeds, firstChecks)) {
-        // biome-ignore lint/performance/noAwaitInLoops: each message replaces the list the last one sent, so they go in order
-        await this.extension.send({ type: "track", feeds: message });
-      }
+      await inTurn(() => this.trackInTurn(firstChecks));
+    }
+  }
+
+  private async trackInTurn(
+    firstChecks: Map<string, FetchOutcome>,
+  ): Promise<void> {
+    // the list replaces the last one sent, so it holds the feeds added in other tabs too
+    await this.takeFeeds();
+    const withEntries = new Set(this.entries.map((entry) => entry.feedId));
+    // a plain http feed is never fetched; its https address is tried apart from the schedule
+    const feeds: TrackedFeed[] = this.feeds
+      .filter((feed) => !isPlainHttp(feed.url))
+      .map((feed) => ({
+        id: feed.id,
+        url: feed.url,
+        empty: !withEntries.has(feed.id),
+      }));
+    for (const message of trackMessages(feeds, firstChecks)) {
+      // biome-ignore lint/performance/noAwaitInLoops: each message replaces the list the last one sent, so they go in order
+      await this.extension.send({ type: "track", feeds: message });
     }
   }
 }
