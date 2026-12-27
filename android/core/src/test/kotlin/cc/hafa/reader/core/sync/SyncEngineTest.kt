@@ -11,6 +11,7 @@ import cc.hafa.reader.core.Selection
 import cc.hafa.reader.core.feedId
 import cc.hafa.reader.core.rss
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -92,7 +93,11 @@ private class FakeAccount : AccountStore {
         return ordered.drop(start).take(limit)
     }
 
+    // How long a page read takes, as over a network.
+    var expiryPageMs = 0L
+
     override suspend fun readExpiryPage(after: String, limit: Int): List<ExpiryRow> {
+        delay(expiryPageMs)
         if (failingExpiryPages > 0) {
             failingExpiryPages -= 1
             error("page read failed")
@@ -106,7 +111,22 @@ private class FakeAccount : AccountStore {
             ExpiryRow(id, document, document.expireAt)
         }
 
-    override suspend fun setExpiries(changes: List<Pair<String, ExpiryChange>>) {
+    // Runs between a page of a retention pass being read and written.
+    var onExpiryPage: () -> Unit = {}
+
+    override suspend fun setExpiries(choice: AccountDocument, changes: List<Pair<String, ExpiryChange>>, finished: Boolean): Boolean {
+        onExpiryPage()
+        val same = account?.retentionDays == choice.retentionDays && account?.updatedAt == choice.updatedAt
+        if (same) {
+            stamp(changes)
+            if (finished) {
+                account = account?.copy(stampedDays = choice.retentionDays)
+            }
+        }
+        return same
+    }
+
+    private fun stamp(changes: List<Pair<String, ExpiryChange>>) {
         for ((id, change) in changes) {
             val (document, syncedAt) = entries.getValue(id)
             val expireAt = when (change) {
@@ -121,7 +141,12 @@ private class FakeAccount : AccountStore {
     /** Another device chooses a retention. */
     fun chooseElsewhere(document: AccountDocument) {
         account = document
-        settingsListeners.toList().forEach { listener -> listener(Listing(emptyList(), null), AccountCopy(document)) }
+        tellSettings()
+    }
+
+    /** The settings listeners hear the account's settings as they are, or this device's saved copy of them. */
+    fun tellSettings(fromServer: Boolean = true) {
+        settingsListeners.toList().forEach { listener -> listener(Listing(emptyList(), null), AccountCopy(account, fromServer)) }
     }
 
     override suspend fun entriesWithIds(ids: List<String>): IdLookup {
@@ -168,10 +193,6 @@ private class FakeAccount : AccountStore {
                 }
                 is DocumentWrite.Account -> {
                     account = write.document
-                    accountChanged = true
-                }
-                is DocumentWrite.AccountStamped -> {
-                    account = account?.copy(stampedDays = write.stampedDays)
                     accountChanged = true
                 }
             }
@@ -741,7 +762,8 @@ class SyncEngineTest {
         runCurrent()
         engine.signOut()
         settle()
-        assertEquals(Restamp(30, ""), parseState(syncPreferences.get(stateKey("alice"))).restamp)
+        val chosen = checkNotNull(alice.account).updatedAt
+        assertEquals(Restamp(30, chosen, ""), parseState(syncPreferences.get(stateKey("alice"))).restamp)
         assertTrue(alice.entries.values.all { (document, _) -> document.expireAt == null })
         engine.signIn()
         settle()
@@ -765,6 +787,94 @@ class SyncEngineTest {
         assertEquals(entry.addedAt + 90L * 24 * 60 * 60 * 1000, alice.entries.getValue(entry.id).first.expireAt)
         assertEquals(90, alice.account?.stampedDays)
         assertEquals(null, parseState(syncPreferences.get(stateKey("alice"))).restamp)
+    }
+
+    @Test
+    fun `a pass saved before the account's choice changed gives no entry an expiry`() = runTest {
+        val model = reader()
+        val engine = engine(model)
+        model.addWithItems("https://a.example/feed", "one")
+        engine.signIn()
+        settle()
+        alice.failingExpiryPages = 1
+        engine.setRetention(30)
+        runCurrent()
+        // the app closes here, which leaves more behind than signing out
+        val left = syncPreferences.get(stateKey("alice"))
+        engine.signOut()
+        settle()
+        syncPreferences.set(stateKey("alice"), left)
+        // meanwhile another device finished that pass, then chose forever and finished that too
+        val chosen = checkNotNull(alice.account)
+        alice.account = AccountDocument(0, chosen.updatedAt + 1, stampedDays = 0)
+        // the choice arrives while the pass reads its first page
+        alice.expiryPageMs = 50
+        engine.signIn()
+        settle()
+        assertTrue(alice.entries.values.all { (document, _) -> document.expireAt == null })
+        assertEquals(0, engine.ui.value.report.retention ?: 0)
+        assertEquals(null, parseState(syncPreferences.get(stateKey("alice"))).restamp)
+    }
+
+    @Test
+    fun `an entry a stale pass stamped is put right once the account's choice is known`() = runTest {
+        val model = reader()
+        val engine = engine(model)
+        model.addWithItems("https://a.example/feed", "one")
+        engine.signIn()
+        settle()
+        alice.failingExpiryPages = 1
+        engine.setRetention(30)
+        runCurrent()
+        // the app closes here, which leaves more behind than signing out
+        val left = syncPreferences.get(stateKey("alice"))
+        engine.signOut()
+        settle()
+        syncPreferences.set(stateKey("alice"), left)
+        val (id, entry) = alice.entries.entries.single()
+        alice.entries[id] = entry.first.copy(expireAt = 1) to entry.second
+        alice.account = AccountDocument(0, checkNotNull(alice.account).updatedAt + 1, stampedDays = 0)
+        engine.signIn()
+        settle()
+        assertEquals(null, alice.entries.getValue(id).first.expireAt)
+    }
+
+    @Test
+    fun `a page read before the choice changed elsewhere is not written`() = runTest {
+        val model = reader()
+        val engine = engine(model)
+        model.addWithItems("https://a.example/feed", "one")
+        engine.signIn()
+        settle()
+        alice.onExpiryPage = { alice.account = AccountDocument(0, now + 1, stampedDays = 0) }
+        engine.setRetention(30)
+        settle()
+        assertEquals(0, alice.expiryWrites)
+        alice.onExpiryPage = {}
+        alice.tellSettings(fromServer = false)
+        settle()
+        assertEquals(0, alice.expiryWrites)
+        alice.tellSettings()
+        settle()
+        assertEquals(0, alice.expiryWrites)
+        assertEquals(null, parseState(syncPreferences.get(stateKey("alice"))).restamp)
+    }
+
+    @Test
+    fun `a choice taken back before its pass ended is still due for every device`() = runTest {
+        val model = reader()
+        val engine = engine(model)
+        engine.signIn()
+        settle()
+        alice.failingExpiryPages = 2
+        engine.setRetention(30)
+        runCurrent()
+        engine.setRetention(null)
+        runCurrent()
+        assertEquals(0, alice.account?.retentionDays)
+        assertEquals(30, alice.account?.stampedDays)
+        settle()
+        assertEquals(0, alice.account?.stampedDays)
     }
 
     @Test

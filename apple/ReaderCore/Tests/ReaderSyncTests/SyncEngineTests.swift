@@ -454,9 +454,10 @@ struct SyncEngineTests {
     await clock.runCurrent()
     engine.signOut()
     await settle()
+    let chosen = alice.account?.updatedAt ?? 0
     #expect(
       parseState(syncPreferences.get(stateKey("alice"))).restamp
-        == Restamp(retentionDays: 30, after: ""))
+        == Restamp(retentionDays: 30, chosenAt: chosen, after: ""))
     #expect(alice.entries.values.allSatisfy { stored in stored.document.expireAt == nil })
     engine.signIn()
     await settle()
@@ -479,6 +480,97 @@ struct SyncEngineTests {
     #expect(alice.entries[entry.id]?.document.expireAt == entry.addedAt + 90 * day)
     #expect(alice.account?.stampedDays == 90)
     #expect(parseState(syncPreferences.get(stateKey("alice"))).restamp == nil)
+  }
+
+  @Test("a pass saved before the account's choice changed gives no entry an expiry")
+  func stalePassDropped() async throws {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    alice.failingExpiryPages = 1
+    engine.setRetention(30)
+    await clock.runCurrent()
+    // the app closes here, which leaves more behind than signing out
+    let left = syncPreferences.get(stateKey("alice"))
+    engine.signOut()
+    await settle()
+    syncPreferences.set(stateKey("alice"), left)
+    // meanwhile another device finished that pass, then chose forever and finished that too
+    let chosen = try #require(alice.account)
+    alice.account = AccountDocument(
+      retentionDays: 0, updatedAt: chosen.updatedAt + 1, stampedDays: 0)
+    // the choice arrives while the pass reads its first page
+    alice.expiryPageTurns = 100
+    engine.signIn()
+    await settle()
+    #expect(alice.entries.values.allSatisfy { stored in stored.document.expireAt == nil })
+    #expect(engine.ui.value.report.retention == nil)
+    #expect(parseState(syncPreferences.get(stateKey("alice"))).restamp == nil)
+  }
+
+  @Test("an entry a stale pass stamped is put right once the account's choice is known")
+  func staleStampPutRight() async throws {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    alice.failingExpiryPages = 1
+    engine.setRetention(30)
+    await clock.runCurrent()
+    // the app closes here, which leaves more behind than signing out
+    let left = syncPreferences.get(stateKey("alice"))
+    engine.signOut()
+    await settle()
+    syncPreferences.set(stateKey("alice"), left)
+    let id = try #require(alice.entries.keys.first)
+    alice.entries[id]?.document.expireAt = 1
+    let chosen = try #require(alice.account)
+    alice.account = AccountDocument(
+      retentionDays: 0, updatedAt: chosen.updatedAt + 1, stampedDays: 0)
+    engine.signIn()
+    await settle()
+    #expect(alice.entries[id]?.document.expireAt == nil)
+  }
+
+  @Test("a page read before the choice changed elsewhere is not written")
+  func pageOfOldChoiceNotWritten() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn()
+    await settle()
+    let alice = alice
+    alice.onExpiryPage = {
+      let chosen = alice.account?.updatedAt ?? 0
+      alice.account = AccountDocument(retentionDays: 0, updatedAt: chosen + 1, stampedDays: 0)
+    }
+    engine.setRetention(30)
+    await settle()
+    #expect(alice.expiryWrites == 0)
+    alice.onExpiryPage = {}
+    alice.tellSettings(fromServer: false)
+    await settle()
+    #expect(alice.expiryWrites == 0)
+    alice.tellSettings()
+    await settle()
+    #expect(alice.expiryWrites == 0)
+    #expect(parseState(syncPreferences.get(stateKey("alice"))).restamp == nil)
+  }
+
+  @Test("a choice taken back before its pass ended is still due for every device")
+  func choiceTakenBack() async {
+    let engine = engine()
+    engine.signIn()
+    await settle()
+    alice.failingExpiryPages = 2
+    engine.setRetention(30)
+    await clock.runCurrent()
+    engine.setRetention(nil)
+    await clock.runCurrent()
+    #expect(alice.account?.retentionDays == 0)
+    #expect(alice.account?.stampedDays == 30)
+    await settle()
+    #expect(alice.account?.stampedDays == 0)
   }
 
   @Test("an account whose entries carry its retention runs no pass")

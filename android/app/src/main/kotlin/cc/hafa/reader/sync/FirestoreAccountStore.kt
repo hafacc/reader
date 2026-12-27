@@ -2,6 +2,7 @@ package cc.hafa.reader.sync
 
 import cc.hafa.reader.core.sync.ACCOUNT_SETTINGS_ID
 import cc.hafa.reader.core.sync.AccountCopy
+import cc.hafa.reader.core.sync.AccountDocument
 import cc.hafa.reader.core.sync.AccountStore
 import cc.hafa.reader.core.sync.BATCH_LIMIT
 import cc.hafa.reader.core.sync.BODIES
@@ -135,7 +136,7 @@ class FirestoreAccountStore(private val db: FirebaseFirestore, private val uid: 
         val document = snapshot.documents.firstOrNull { item -> item.id == ACCOUNT_SETTINGS_ID }
         val known = document != null || !snapshot.metadata.isFromCache
         return if (known && document?.metadata?.hasPendingWrites() != true) {
-            AccountCopy(document?.data?.let(::parseAccount))
+            AccountCopy(document?.data?.let(::parseAccount), fromServer = !snapshot.metadata.isFromCache)
         } else {
             null
         }
@@ -185,16 +186,26 @@ class FirestoreAccountStore(private val db: FirebaseFirestore, private val uid: 
         }
     }
 
-    override suspend fun setExpiries(changes: List<Pair<String, ExpiryChange>>) {
-        val batch = db.batch()
-        for ((id, change) in changes) {
-            val value: Any = when (change) {
-                is ExpiryChange.At -> timestamp(change.time)
-                ExpiryChange.Clear -> FieldValue.delete()
+    override suspend fun setExpiries(choice: AccountDocument, changes: List<Pair<String, ExpiryChange>>, finished: Boolean): Boolean {
+        val settings = collection("settings").document(ACCOUNT_SETTINGS_ID)
+        // A transaction, so no other device's choice comes between the check and the writes.
+        return db.runTransaction { transaction ->
+            val current = transaction.get(settings).data?.let(::parseAccount)
+            val same = current?.retentionDays == choice.retentionDays && current.updatedAt == choice.updatedAt
+            if (same) {
+                for ((id, change) in changes) {
+                    val value: Any = when (change) {
+                        is ExpiryChange.At -> timestamp(change.time)
+                        ExpiryChange.Clear -> FieldValue.delete()
+                    }
+                    transaction.update(entries.document(id), "expireAt", value)
+                }
+                if (finished) {
+                    transaction.update(settings, mapOf("stampedDays" to choice.retentionDays, "syncedAt" to FieldValue.serverTimestamp()))
+                }
             }
-            batch.update(entries.document(id), "expireAt", value)
-        }
-        batch.commit().await()
+            same
+        }.await()
     }
 
     override suspend fun entriesWithIds(ids: List<String>): IdLookup {
@@ -225,12 +236,6 @@ class FirestoreAccountStore(private val db: FirebaseFirestore, private val uid: 
                             "stampedDays" to write.document.stampedDays,
                             "syncedAt" to FieldValue.serverTimestamp(),
                         ),
-                    )
-                is DocumentWrite.AccountStamped ->
-                    batch.set(
-                        collection("settings").document(ACCOUNT_SETTINGS_ID),
-                        mapOf("stampedDays" to write.stampedDays, "syncedAt" to FieldValue.serverTimestamp()),
-                        SetOptions.merge(),
                     )
                 is DocumentWrite.Entry -> {
                     val fields = write.document.toFields().toMutableMap()

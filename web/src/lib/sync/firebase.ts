@@ -22,7 +22,6 @@ import {
   deleteField,
   doc,
   documentId,
-  type FieldValue,
   type Firestore,
   getDoc,
   getDocFromServer,
@@ -36,6 +35,7 @@ import {
   type QueryDocumentSnapshot,
   type QuerySnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   startAfter,
@@ -52,18 +52,16 @@ import type { Entry } from "../types.ts";
 import { BODIES, matches, shareable } from "./bodies.ts";
 import {
   ACCOUNT_SETTINGS_ID,
-  accountWinner,
+  type AccountDocument,
   bodyExpiry,
   type EntryDocument,
   entryDocument,
   feedFromDocument,
-  needsRestamp,
   parseAccount,
   parseEntry,
   parseSettings,
   parseSubscription,
   type Retention,
-  restampedExpiry,
   retentionDays,
   retentionFromDays,
   settingsDocument,
@@ -108,12 +106,12 @@ import {
   settledRange,
   unlisted,
 } from "./paging.ts";
+import { type ExpiryRow, RetentionPass } from "./retention.ts";
 import {
   ACCOUNT_KEY,
   listenFrom,
   needsChoice,
   parseState,
-  type Restamp,
   type SyncState,
   stateAfterStop,
   stateKey,
@@ -212,29 +210,6 @@ function entryFields(
   return fields;
 }
 
-/** The `expireAt` an account entry must be given under a retention; undefined when it is right already. */
-function expiryChange(
-  snapshotDoc: QueryDocumentSnapshot,
-  retention: Retention,
-): Timestamp | FieldValue | undefined {
-  const parsed = parseEntry(snapshotDoc.data());
-  const current: unknown = snapshotDoc.get("expireAt");
-  const change =
-    parsed &&
-    restampedExpiry(
-      parsed,
-      current instanceof Timestamp ? current.toMillis() : undefined,
-      retention,
-    );
-  let value: Timestamp | FieldValue | undefined;
-  if (change === null) {
-    value = deleteField();
-  } else if (change !== undefined) {
-    value = Timestamp.fromMillis(change);
-  }
-  return value;
-}
-
 interface Write {
   ref: DocumentReference;
   fields: Record<string, unknown>;
@@ -296,8 +271,8 @@ class Session {
   private stopped: boolean;
   private outstanding: number;
   private merging: boolean;
-  /** Whether the pass applying a retention to the account's entries is running. */
-  private restamping: boolean;
+  /** The account's retention and the pass applying it. */
+  private readonly retentionPass: RetentionPass;
   /** What is failing now: writes, reads, or listeners waiting to be started again. */
   private readonly health = new Health();
   /** Resolves once the subscriptions are known from the server, so no entry of a removed feed is uploaded. */
@@ -327,7 +302,21 @@ class Session {
     this.stopped = false;
     this.outstanding = 0;
     this.merging = false;
-    this.restamping = false;
+    this.retentionPass = new RetentionPass(
+      this.state,
+      {
+        page: (after): Promise<ExpiryRow[]> => this.expiryPage(after),
+        stamp: (choice, changes, finished): Promise<boolean> =>
+          this.stampPage(choice, changes, finished),
+        write: (account): void => this.writeAccount(account),
+      },
+      {
+        save: (): void => this.saveState(),
+        status: this.onStatus,
+        retrying: (task): Promise<unknown> => this.retrying(task),
+        stopped: (): boolean => this.stopped,
+      },
+    );
     this.flushRetrying = false;
     this.settingsIn = false;
     this.entriesIn = false;
@@ -368,7 +357,7 @@ class Session {
   get busy(): boolean {
     return (
       this.merging ||
-      this.restamping ||
+      this.retentionPass.running ||
       this.outstanding > 0 ||
       this.flushTimer !== undefined ||
       this.creating !== undefined
@@ -382,7 +371,6 @@ class Session {
     this.listenEntries();
     this.mergeAll().catch((error: unknown) => this.failRead(error));
     this.retryCreates();
-    this.resumeRestamp();
   }
 
   /**
@@ -390,155 +378,86 @@ class Session {
    * device, then applied to the entries already there by a pass this device runs.
    */
   setRetention(retention: Retention): void {
-    const days = retentionDays(retention);
-    if (days !== this.state.account.retentionDays && !this.stopped) {
-      this.state.account = {
-        ...this.state.account,
-        retentionDays: days,
-        updatedAt: Date.now(),
-      };
-      this.state.restamp = { retentionDays: days, after: "" };
-      this.saveState();
-      this.writeAccount();
-      this.resumeRestamp();
-      this.onStatus();
-    }
+    this.retentionPass.choose(retentionDays(retention), Date.now());
   }
 
-  private writeAccount(): void {
+  private get accountDocument(): DocumentReference {
     const settings = collection(this.db, "users", this.uid, "settings");
+    return doc(settings, ACCOUNT_SETTINGS_ID);
+  }
+
+  private writeAccount(account: AccountDocument): void {
     this.commit([
-      {
-        ref: doc(settings, ACCOUNT_SETTINGS_ID),
-        fields: { ...this.state.account },
-        merge: false,
-      },
+      { ref: this.accountDocument, fields: { ...account }, merge: false },
     ]).catch((error: unknown) => this.fail(error));
   }
 
-  /** Take up the account's retention when it changed elsewhere, or send this device's newer one. */
   private onAccount(snapshot: QuerySnapshot): void {
     const accountDoc = snapshot.docs.find(
       (snapshotDoc) => snapshotDoc.id === ACCOUNT_SETTINGS_ID,
     );
+    const { fromCache } = snapshot.metadata;
     // a missing document means something only once the server has answered
-    const known = accountDoc !== undefined || !snapshot.metadata.fromCache;
+    const known = accountDoc !== undefined || !fromCache;
     if (known && accountDoc?.metadata.hasPendingWrites !== true) {
-      const remote =
-        accountDoc === undefined ? undefined : parseAccount(accountDoc.data());
-      const winner = accountWinner(this.state.account, remote);
-      if (winner === "local") {
-        this.writeAccount();
-      } else if (remote !== undefined) {
-        // the same choice may carry a newer record of what was stamped
-        this.state.account = remote;
-        this.saveState();
-        this.onStatus();
-      }
-      this.restampIfBehind();
+      this.retentionPass.heard(
+        accountDoc === undefined ? undefined : parseAccount(accountDoc.data()),
+        !fromCache,
+      );
     }
   }
 
-  /**
-   * Start a pass when the account's entries were last stamped with another
-   * retention than its own, as when the device that chose it stopped before
-   * finishing; a pass already under way here goes on instead.
-   */
-  private restampIfBehind(): void {
-    const { account } = this.state;
-    if (this.state.restamp === undefined && needsRestamp(account)) {
-      this.state.restamp = { retentionDays: account.retentionDays, after: "" };
-      this.saveState();
-      this.resumeRestamp();
-    }
-  }
-
-  /** Record in the account that its entries now all carry a retention, so no device runs the pass again. */
-  private markStamped(days: number): void {
-    if (this.state.account.retentionDays === days) {
-      this.state.account = { ...this.state.account, stampedDays: days };
-      this.saveState();
-      const settings = collection(this.db, "users", this.uid, "settings");
-      this.commit([
-        {
-          ref: doc(settings, ACCOUNT_SETTINGS_ID),
-          fields: { stampedDays: days },
-          merge: true,
-        },
-      ]).catch((error: unknown) => this.fail(error));
-    }
-  }
-
-  private resumeRestamp(): void {
-    if (
-      !(this.restamping || this.stopped) &&
-      this.state.restamp !== undefined
-    ) {
-      this.restamping = true;
-      this.onStatus();
-      this.retrying(() => this.restampAll())
-        .catch((error: unknown) => this.failRead(error))
-        .finally(() => {
-          this.restamping = false;
-          this.onStatus();
-        });
-    }
-  }
-
-  /**
-   * Set the expiry of each of the account's entries to the retention chosen
-   * here, a page at a time in id order, carrying on from where the pass
-   * stopped. Each entry is read once; only those that change are written.
-   */
-  private async restampAll(): Promise<void> {
-    let { restamp } = this.state;
-    while (restamp !== undefined && !this.stopped) {
-      // biome-ignore lint/performance/noAwaitInLoops: one page at a time, each picking up where the last stopped
-      const docs = await this.restampPage(restamp);
-      this.health.readWorked();
-      // a newer choice made meanwhile starts its own pass over
-      if (this.state.restamp === restamp) {
-        const last = docs.at(-1);
-        const finished = last === undefined || docs.length < BATCH_LIMIT;
-        this.state.restamp = finished
-          ? undefined
-          : { ...restamp, after: last.id };
-        this.saveState();
-        if (finished) {
-          this.markStamped(restamp.retentionDays);
-        }
-      }
-      ({ restamp } = this.state);
-    }
-  }
-
-  /** Re-stamp the page of entries after the pass's last one; the page read. */
-  private async restampPage(
-    restamp: Restamp,
-  ): Promise<QueryDocumentSnapshot[]> {
-    const after = restamp.after === "" ? [] : [startAfter(restamp.after)];
+  private async expiryPage(after: string): Promise<ExpiryRow[]> {
     const page = await getDocsFromServer(
       query(
         this.entriesCollection(),
         orderBy(documentId()),
-        ...after,
+        ...(after === "" ? [] : [startAfter(after)]),
         limit(BATCH_LIMIT),
       ),
     );
-    const retention = retentionFromDays(restamp.retentionDays);
-    const batch = writeBatch(this.db);
-    let changed = 0;
-    for (const snapshotDoc of page.docs) {
-      const change = expiryChange(snapshotDoc, retention);
-      if (change !== undefined) {
-        batch.update(snapshotDoc.ref, { expireAt: change });
-        changed += 1;
+    this.health.readWorked();
+    return page.docs.map((snapshotDoc) => {
+      const expireAt: unknown = snapshotDoc.get("expireAt");
+      return {
+        id: snapshotDoc.id,
+        document: parseEntry(snapshotDoc.data()),
+        expireAt:
+          expireAt instanceof Timestamp ? expireAt.toMillis() : undefined,
+      };
+    });
+  }
+
+  /** See `RetentionAccount.stamp`; a transaction, so no other device's choice comes between the check and the writes. */
+  private stampPage(
+    choice: AccountDocument,
+    changes: readonly [id: string, expireAt: number | null][],
+    finished: boolean,
+  ): Promise<boolean> {
+    return runTransaction(this.db, async (transaction) => {
+      const found = await transaction.get(this.accountDocument);
+      const current = found.exists() ? parseAccount(found.data()) : undefined;
+      const same =
+        current?.retentionDays === choice.retentionDays &&
+        current.updatedAt === choice.updatedAt;
+      if (same) {
+        for (const [id, expireAt] of changes) {
+          transaction.update(doc(this.entriesCollection(), id), {
+            expireAt:
+              expireAt === null
+                ? deleteField()
+                : Timestamp.fromMillis(expireAt),
+          });
+        }
+        if (finished) {
+          transaction.update(this.accountDocument, {
+            stampedDays: choice.retentionDays,
+            syncedAt: serverTimestamp(),
+          });
+        }
       }
-    }
-    if (changed > 0) {
-      await batch.commit();
-    }
-    return page.docs;
+      return same;
+    });
   }
 
   /**

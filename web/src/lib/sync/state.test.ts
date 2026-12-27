@@ -16,7 +16,7 @@ describe("state", () => {
       page: { published: 3, id: "x" },
       pending: ["a"],
       account: { retentionDays: 30, updatedAt: 9, stampedDays: 0 },
-      restamp: { retentionDays: 30, after: "entry-1" },
+      restamp: { retentionDays: 30, chosenAt: 9, after: "entry-1" },
     };
     expect(parseState(JSON.stringify(state))).toEqual(state);
   });
@@ -56,7 +56,7 @@ describe("stopping", () => {
       merged: true,
       pending: ["a"],
       account: { retentionDays: 30, updatedAt: 9, stampedDays: 0 },
-      restamp: { retentionDays: 30, after: "entry-9" },
+      restamp: { retentionDays: 30, chosenAt: 9, after: "entry-9" },
     };
     expect(stateAfterStop(state)).toEqual({
       ...freshState(),

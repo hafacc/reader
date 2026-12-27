@@ -142,7 +142,9 @@ final class FirestoreAccountStore: AccountStore {
     let document = snapshot.documents.first { item in item.documentID == accountSettingsId }
     let known = document != nil || !snapshot.metadata.isFromCache
     return if known && document?.metadata.hasPendingWrites != true {
-      AccountCopy(document: document.flatMap { found in parseAccount(found.data()) })
+      AccountCopy(
+        document: document.flatMap { found in parseAccount(found.data()) },
+        fromServer: !snapshot.metadata.isFromCache)
     } else {
       nil
     }
@@ -225,17 +227,44 @@ final class FirestoreAccountStore: AccountStore {
     }
   }
 
-  func setExpiries(_ changes: [(id: String, change: ExpiryChange)]) async throws {
-    let batch = database.batch()
-    for (id, change) in changes {
-      let value: Any =
-        switch change {
-        case .at(let time): timestamp(time)
-        case .clear: FieldValue.delete()
+  func setExpiries(
+    choice: AccountDocument, _ changes: [(id: String, change: ExpiryChange)], finished: Bool
+  ) async throws -> Bool {
+    let settings = collection("settings").document(accountSettingsId)
+    let entries = entries
+    nonisolated(unsafe) let database = database
+    // A transaction, so no other device's choice comes between the check and the writes.
+    let same = try await database.runTransaction { @Sendable transaction, failure in
+      do {
+        let current = try transaction.getDocument(settings).data().flatMap { found in
+          parseAccount(found)
         }
-      batch.updateData(["expireAt": value], forDocument: entries.document(id))
+        let same =
+          current?.retentionDays == choice.retentionDays && current?.updatedAt == choice.updatedAt
+        if same {
+          for (id, change) in changes {
+            let value: Any =
+              switch change {
+              case .at(let time): timestamp(time)
+              case .clear: FieldValue.delete()
+              }
+            transaction.updateData(["expireAt": value], forDocument: entries.document(id))
+          }
+          if finished {
+            transaction.updateData(
+              [
+                "stampedDays": Int64(choice.retentionDays),
+                "syncedAt": FieldValue.serverTimestamp(),
+              ], forDocument: settings)
+          }
+        }
+        return same
+      } catch {
+        failure?.pointee = error as NSError
+        return nil
+      }
     }
-    try await batch.commit()
+    return same as? Bool ?? false
   }
 
   func entriesWithIds(_ ids: [String]) async throws -> IdLookup {
@@ -270,10 +299,6 @@ final class FirestoreAccountStore: AccountStore {
             "stampedDays": Int64(document.stampedDays),
             "syncedAt": stamp,
           ], forDocument: collection("settings").document(accountSettingsId))
-      case .accountStamped(let stampedDays):
-        batch.setData(
-          ["stampedDays": Int64(stampedDays), "syncedAt": stamp],
-          forDocument: collection("settings").document(accountSettingsId), merge: true)
       case .entry(let id, let document, let merge):
         var fields = document.toFields()
         if let expiry = document.expireAt {

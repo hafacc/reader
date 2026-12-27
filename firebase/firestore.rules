@@ -95,12 +95,21 @@ service cloud.firestore {
     }
 
     // A pass applying the retention sets or clears only an entry's expireAt,
-    // leaving syncedAt alone so other devices do not download it again.
-    function expiryOnly() {
+    // leaving syncedAt alone so other devices do not download it again. It may
+    // set only the one the account's choice gives now, so a pass left over from
+    // an older choice, as in an older app, cannot let entries expire.
+    function expiryOnly(uid) {
       return request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['expireAt'])
         && (!('expireAt' in request.resource.data)
-          || request.resource.data.expireAt is timestamp);
+          || expiryChosen(uid, request.resource.data));
+    }
+
+    function expiryChosen(uid, data) {
+      let days = get(/databases/$(database)/documents/users/$(uid)/settings/account)
+          .data.retentionDays;
+      return days > 0
+        && data.expireAt == timestamp.value(int(data.addedAt) + days * 86400000);
     }
 
     function settings(data) {
@@ -128,7 +137,7 @@ service cloud.firestore {
       allow read, delete: if owner(uid);
       allow create: if owner(uid) && entry(request.resource.data);
       allow update: if owner(uid)
-        && (entry(request.resource.data) || expiryOnly());
+        && (entry(request.resource.data) || expiryOnly(uid));
     }
 
     // The document named account holds the account's own settings; every
