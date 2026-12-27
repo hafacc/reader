@@ -268,7 +268,7 @@ private final class ModelSyncHost: SyncHost {
 /// listed until the view changes or feeds are refreshed; marking an open article unread by hand
 /// sticks when it is left. The sidebar order is worked out at load and after each refresh, and
 /// held in between. Articles and feeds that arrive in the background wait for the lists to be
-/// settled (see ``settle()``), so rows never move under the person.
+/// settled (see ``settle()``), even in an empty list, so nothing moves or appears under the person.
 ///
 /// `savingData` says whether the device asks to save data (Low Data Mode); then no neighbor's body
 /// is downloaded and no picture fetched ahead. `online` says whether the device has a network, so
@@ -320,11 +320,6 @@ public final class ReaderModel {
   @ObservationIgnored private var deriving = false
   // Loads the open article's body, then its neighbors'; replaced on each open and close.
   @ObservationIgnored private var openTask: Task<Void, Never>?
-  // Checks the refreshes under way queued; the last to end waits for them all.
-  @ObservationIgnored private var refreshChecks: [QueuedCheck] = []
-  // Waits for the checks of the refreshes that ended last, then clears
-  // ReaderState.refreshSettled.
-  @ObservationIgnored private var refreshHold: Task<Void, Never>?
   @ObservationIgnored private var syncSink: (any SyncSink)?
   // Changes made before sync is set, handed to it then; nil once set.
   @ObservationIgnored private var earlyChanges: [LocalChange]? = []
@@ -569,6 +564,9 @@ public final class ReaderModel {
           if sameView(target, state) {
             snapshot = Snapshot(state: state, view: derived)
             break
+          } else {
+            // Shown though already behind, so changes that keep coming do not hold it back.
+            snapshot = Snapshot(state: target, view: derived)
           }
         }
         deriving = false
@@ -591,7 +589,6 @@ public final class ReaderModel {
         current.showFiltered = false
         current.heldEntries = current.heldEntries.map { _ in current.entryIds() }
         current.frozenList = nil
-        current.refreshSettled = false
       }
     }
     preferences.lastView = viewKey(chosen)
@@ -603,7 +600,6 @@ public final class ReaderModel {
       current.showFiltered = next
       current.heldEntries = current.heldEntries.map { _ in current.entryIds() }
       current.frozenList = nil
-      current.refreshSettled = false
     }
   }
 
@@ -617,7 +613,6 @@ public final class ReaderModel {
       current.heldEntries = current.heldEntries.map { _ in current.entryIds() }
       current.heldFeeds = current.heldFeeds.map { _ in current.feedIds() }
       current.frozenList = nil
-      current.refreshSettled = false
     }
     if next && entryById(state.currentId)?.read == true {
       close()
@@ -631,7 +626,6 @@ public final class ReaderModel {
   public func settle() {
     update { current in
       current = current.settled()
-      current.refreshSettled = false
     }
   }
 
@@ -641,23 +635,19 @@ public final class ReaderModel {
     update { current in
       current = current.settled()
       current.pinned = []
-      current.refreshSettled = false
+      current.letIns += 1
     }
   }
 
-  /// `next`, which adds what arrived in the background to `current`, with the lists held: a feed
-  /// the sidebar does not list now stays out until it is next settled, so what arrives adds no
-  /// rows, while a list or sidebar that showed nothing takes it in, since no row can move; a list
-  /// a refresh settled last holds even then (see ``ReaderState/refreshSettled``).
+  /// `next`, which adds what arrived in the background to `current`, with the lists held: the
+  /// articles wait for the list to be next settled, even while it shows nothing, and a feed the
+  /// sidebar does not list now stays out until then too, while a sidebar that listed nothing takes
+  /// it in.
   private func heldArrival(_ current: ReaderState, _ next: ReaderState) -> ReaderState {
-    let listShowed = !viewOf(current).visible.isEmpty
     let unread = unreadCounts(current.entries, current.feeds, current.settings).byFeed
     let listedNow = current.feeds.filter { feed in feedListed(current, unread, feed) }
     let sidebarEmpty = listedNow.isEmpty
     var arrived = next
-    arrived.heldEntries =
-      current.heldEntries != nil && !listShowed && !current.refreshSettled
-      ? next.entryIds() : next.heldEntries
     if current.heldFeeds == nil {
       arrived.heldFeeds = nil
     } else if sidebarEmpty {
@@ -677,7 +667,6 @@ public final class ReaderModel {
     update { current in
       current.heldEntries = current.heldEntries.map { _ in current.entryIds() }
       current.heldFeeds = current.heldFeeds.map { held in held.union([feedId]) }
-      current.refreshSettled = false
     }
   }
 
@@ -1099,45 +1088,22 @@ public final class ReaderModel {
     }
     startHttpUpgrades()
     let started = clock()
-    await checkNow(feedIds, forRefresh: true)
+    await checkNow(feedIds)
     let remaining = minRefreshMillis - (clock() - started)
     if remaining > 0 {
       try? await waits.sleep(milliseconds: remaining)
     }
-    var ended: Int?
     update { current in
       let left = current.refreshCount - 1
       if left > 0 {
         current.refreshCount = left
       } else {
-        ended = current.refreshesEnded + 1
         current = current.settled()
         current.refreshCount = 0
         // the list goes back to its top, so read articles go with what it held
         current.pinned = []
         current.frozenList = nil
         current.refreshesEnded = current.refreshesEnded + 1
-        current.refreshSettled = true
-      }
-    }
-    if let ended {
-      releaseWhenChecked(ended)
-    }
-  }
-
-  /// Once every check the refreshes queued is saved, let an empty list take in what arrives again,
-  /// unless a later refresh has ended since `ended`; what the list held meanwhile stays held.
-  private func releaseWhenChecked(_ ended: Int) {
-    let checks = refreshChecks
-    refreshChecks = []
-    refreshHold = Task { @MainActor in
-      for check in checks {
-        await check.stored.wait()
-      }
-      update { current in
-        if current.refreshSettled && current.refreshesEnded == ended {
-          current.refreshSettled = false
-        }
       }
     }
   }
@@ -1150,9 +1116,8 @@ public final class ReaderModel {
   }
 
   /// Check feeds now (every feed when `feedIds` is empty) and wait for the first ones (see
-  /// ``planRefresh(_:nowMs:scheduleOf:)``), showing nothing while they are checked. With
-  /// `forRefresh`, the list the refresh settles holds until they are all saved.
-  private func checkNow(_ feedIds: [String], forRefresh: Bool = false) async {
+  /// ``planRefresh(_:nowMs:scheduleOf:)``), showing nothing while they are checked.
+  private func checkNow(_ feedIds: [String]) async {
     let now = clock()
     let wanted = Set(feedIds)
     // a plain http feed is never fetched; its https address is tried apart from the schedule
@@ -1175,9 +1140,6 @@ public final class ReaderModel {
       }
     }
     let checks = await queue.enqueue(requests)
-    if forRefresh {
-      refreshChecks += checks.map { check, _ in check }
-    }
     for (check, request) in checks where request.foreground {
       await check.settled.wait()
     }
@@ -1196,8 +1158,9 @@ public final class ReaderModel {
   /// likelier ones first.
   ///
   /// Returns once the feeds past due are saved or `waitMs` has passed, whichever is first, and at
-  /// once when the device is offline; the other checks go on in the background. Nothing shows as
-  /// refreshing, the list keeps its rows and the sidebar keeps the order worked out at load.
+  /// once when the device is offline. The other checks go on in the background. Nothing shows as
+  /// refreshing, the list keeps its rows, or stays empty, and the sidebar keeps the order worked
+  /// out at load.
   public func openChecks(waitMs: Int64 = openingWaitMs) async throws {
     try await load()
     startHttpUpgrades()
@@ -1213,9 +1176,8 @@ public final class ReaderModel {
       onBackgroundWork()
     }
     if online() {
-      let waited = checks.filter { _, request in request.foreground }.map { check, _ in check }
       await waitAtMost(waitMs, clock: waits) {
-        for check in waited {
+        for (check, request) in checks where request.foreground {
           await check.stored.wait()
         }
       }
@@ -1301,7 +1263,6 @@ public final class ReaderModel {
   /// and an empty list takes in what arrives again.
   public func awaitChecks() async {
     await queue.awaitIdle()
-    await refreshHold?.value
   }
 
   /// Subscribe to a feed by address. The address may also be a web page or a profile on a service
@@ -1801,7 +1762,6 @@ public final class ReaderModel {
       current.heldEntries = nil
       current.heldFeeds = nil
       current.frozenList = nil
-      current.refreshSettled = false
     }
     persist { [store] in try await store.clear() }
     select(.all)

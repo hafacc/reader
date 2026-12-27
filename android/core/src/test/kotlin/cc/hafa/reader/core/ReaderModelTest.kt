@@ -9,6 +9,7 @@ import cc.hafa.reader.core.sync.SyncReport
 import cc.hafa.reader.core.sync.SyncStatus
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -72,13 +73,17 @@ class ReaderModelTest {
     }
 
     @Test
-    fun `an empty list takes in what arrives, since no row can move`() = runTest {
+    fun `an empty list waits for a refresh too, but shows a feed just added`() = runTest {
         val model = model()
+        model.letIn()
         model.addWithItems("https://a.example/feed", "one")
+        assertEquals(listOf("one"), model.titles())
         val feed = model.state.value.feeds.single()
         model.select(Selection.Starred)
         model.settle()
         model.syncHost.apply(RemoteChange(entries = listOf(article("star", feed.id, now).copy(starred = true))))
+        assertEquals(emptyList(), model.titles())
+        model.refresh()
         assertEquals(listOf("Story star"), model.titles())
     }
 
@@ -526,50 +531,6 @@ class ReaderModelTest {
     }
 
     @Test
-    fun `after the refresh's late feeds are done, an empty list takes in a later check again`() = runTest {
-        val model = model()
-        val address = "https://a.example/feed"
-        model.addWithItems(address, "one")
-        model.markAllRead()
-        model.select(Selection.Starred)
-        model.select(Selection.All)
-        model.letIn()
-        fetcher.slow.add(address)
-        fetcher.answers[address] = FetchOutcome(status = 200, text = rss("A", "one", "late"))
-        model.refresh()
-        model.awaitChecks()
-        assertEquals(emptyList(), model.titles())
-        assertFalse(model.state.value.refreshSettled)
-        fetcher.slow.remove(address)
-        fetcher.answers[address] = FetchOutcome(status = 200, text = rss("A", "one", "late", "later"))
-        now = model.state.value.feeds.single().schedule.nextFetch
-        model.refreshDue()
-        assertEquals(listOf("late", "later"), model.titles().sorted())
-    }
-
-    @Test
-    fun `an import's first checks do not hold the list a refresh settled`() = runTest {
-        val model = model()
-        val address = "https://a.example/feed"
-        model.addWithItems(address, "one")
-        model.markAllRead()
-        model.select(Selection.Starred)
-        model.select(Selection.All)
-        model.letIn()
-        val gate = CompletableDeferred<Unit>()
-        fetcher.answers["https://x.example/rss"] = FetchOutcome(status = 200, text = rss("X", "one"))
-        fetcher.gates["https://x.example/rss"] = gate
-        model.importOpml("""<opml><body><outline xmlUrl="https://x.example/rss"/></body></opml>""")
-        runCurrent()
-        fetcher.answers[address] = FetchOutcome(status = 304)
-        model.refresh(listOf(model.state.value.feeds.first { feed -> feed.url == address }.id))
-        runCurrent()
-        assertFalse(model.state.value.refreshSettled)
-        gate.complete(Unit)
-        model.awaitChecks()
-    }
-
-    @Test
     fun `entries a failed save lost are not taken as known, and their feed is sent whole again`() = runTest {
         val model = model()
         store.failingSaves = 1
@@ -916,6 +877,48 @@ class ReaderModelTest {
         opened().openChecks()
         assertEquals(offline, testScheduler.currentTime)
         gate.complete(Unit)
+    }
+
+    @Test
+    fun `a list that opens empty opens on time and stays empty until a refresh`() = runTest {
+        val first = model()
+        val address = "https://a.example/feed"
+        first.addWithItems(address, "one")
+        first.select(Selection.All)
+        first.markAllRead()
+        first.awaitWrites()
+        now += MAX_INTERVAL_MS
+        val gate = CompletableDeferred<Unit>()
+        fetcher.gates[address] = gate
+        fetcher.answers[address] = FetchOutcome(status = 200, text = rss(address, "one", "two"))
+        val model = model()
+        val started = testScheduler.currentTime
+        model.openChecks()
+        assertEquals(OPENING_WAIT_MS, testScheduler.currentTime - started)
+        model.letIn()
+        gate.complete(Unit)
+        model.awaitChecks()
+        assertTrue(model.state.value.entries.any { entry -> entry.title == "two" })
+        assertEquals(emptyList(), model.titles())
+        model.refresh()
+        assertEquals(listOf("two"), model.titles())
+    }
+
+    @Test
+    fun `the loading screen stays until what is drawn is the list it let the person in to`() = runTest {
+        val model = model()
+        val unread = model.state.value
+        model.addWithItems("https://a.example/feed", "one")
+        model.load()
+        val behind = model.state.value
+        val open = LoadGate()
+        assertTrue(covers(LoadGate.started(0), behind, letIns = 0))
+        model.letIn()
+        val needed = model.state.value.letIns
+        assertTrue(covers(open, null, needed))
+        assertTrue(covers(open, unread, needed))
+        assertTrue(covers(open, behind, needed))
+        assertFalse(covers(open, model.state.value, needed))
     }
 
     @Test

@@ -3,11 +3,14 @@ package cc.hafa.reader.ui
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.DrawerValue
@@ -22,26 +25,33 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cc.hafa.reader.R
 import cc.hafa.reader.core.GatePhase
 import cc.hafa.reader.core.viewKey
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
+
+// How long the loading screen takes to fade off the list, as on the web.
+private const val COVER_FADE_MS = 150
+
+// How long after the app's first frame Android's splash screen is taken to be gone: longer than handing over or fading it takes.
+private const val SPLASH_ENDS_MS = 300L
 
 /**
  * The phone layout: the article list, with the feed list in a drawer opened
@@ -54,6 +64,12 @@ fun ReaderScreen(viewModel: ReaderViewModel) {
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val gate by viewModel.gate.collectAsStateWithLifecycle()
     val colors = ReaderTheme.colors
+    // Android says when its splash screen is gone only from 12 on, and only when it showed one.
+    LaunchedEffect(viewModel) {
+        withFrameNanos {}
+        delay(SPLASH_ENDS_MS)
+        viewModel.splashEnded()
+    }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -121,8 +137,16 @@ fun ReaderScreen(viewModel: ReaderViewModel) {
                     ScreenContent(current, viewModel, listState) { scope.launch { drawerState.open() } }
                 }
             }
-            if (gate.blocks) {
-                LoadingCover(showLogo = gate.phase == GatePhase.Shown)
+            val covered = viewModel.covered(gate, current)
+            AnimatedVisibility(visible = covered, enter = EnterTransition.None, exit = fadeOut(tween(COVER_FADE_MS))) {
+                LoadingCover(
+                    fromSplash = viewModel.splashShowing,
+                    // Under the splash screen the logo keeps still, as it is there.
+                    turning = gate.phase == GatePhase.Shown && !viewModel.splashShowing,
+                    Modifier.blockingTouches(covered),
+                )
+            }
+            if (covered) {
                 // Back still leaves the app from the list, but does not move between screens behind the cover.
                 BackHandler(enabled = drawerState.isOpen || viewModel.screen == Screen.Detail) {}
             }
@@ -130,24 +154,22 @@ fun ReaderScreen(viewModel: ReaderViewModel) {
     }
 }
 
-/** The loading screen: an opaque cover that takes every touch, so nothing half loaded shows or can be tapped, with the turning logo once [showLogo]. */
+/**
+ * The loading screen: an opaque cover, so nothing half loaded shows. One that
+ * starts [fromSplash] takes over from Android's splash screen with the same
+ * still logo; any other starts blank. The logo's arcs move once [turning] and
+ * go on while the cover fades.
+ */
 @Composable
-private fun LoadingCover(showLogo: Boolean) {
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(ReaderTheme.colors.page)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { change -> change.consume() }
-                    }
-                }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        if (showLogo) {
-            Logo(Modifier.size(48.dp), loading = true)
+private fun LoadingCover(fromSplash: Boolean, turning: Boolean, modifier: Modifier) {
+    val still = remember { fromSplash }
+    var turned by remember { mutableStateOf(false) }
+    if (turning) {
+        turned = true
+    }
+    Box(modifier.fillMaxSize().background(ReaderTheme.colors.page), contentAlignment = Alignment.Center) {
+        if (still || turned) {
+            SplashLogo(loading = turned)
         }
     }
 }

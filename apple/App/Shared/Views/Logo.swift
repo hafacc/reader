@@ -63,19 +63,19 @@ struct Logo: View {
   var labeled = true
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var start = Date.now
+  // When the arcs set off; nil while they are still.
+  @State private var start: Date?
 
   var body: some View {
     TimelineView(.animation(paused: !loading || reduceMotion)) { timeline in
-      let phase =
-        loading && !reduceMotion
-        ? timeline.date.timeIntervalSince(start) / LogoGeometry.stepSeconds : 0
+      let moved = start.map { start in max(0, timeline.date.timeIntervalSince(start)) } ?? 0
+      let phase = loading && !reduceMotion ? moved / LogoGeometry.stepSeconds : 0
       Canvas { context, size in
         draw(in: &context, size: size, phase: phase)
       }
     }
     .aspectRatio(1, contentMode: .fit)
-    .onChange(of: loading) { start = .now }
+    .onChange(of: loading, initial: true) { start = loading ? .now : nil }
     .accessibilityElement()
     .accessibilityLabel(labeled ? Copy.appName : "")
     .accessibilityHidden(!labeled)

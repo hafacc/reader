@@ -46,10 +46,14 @@ struct RootView: View {
     }
     .animation(.snappy, value: app.notice)
     .overlay {
-      if app.loading.gate.blocks {
-        LoadingCover(showLogo: app.loading.gate.phase == .shown)
+      if app.covered {
+        LoadingCover(
+          opening: app.model.state.letIns == 0, turning: app.loading.gate.phase == .shown
+        )
+        .transition(.opacity)
       }
     }
+    .animation(.easeOut(duration: 0.15), value: app.covered)
     .environment(\.readingFont, app.readingFont)
     .onChange(of: app.gateBusy, initial: true) { app.updateGate() }
     .onChange(of: app.readingFont, initial: true) { applyLargeTitleFont(app.readingFont) }
@@ -71,15 +75,27 @@ struct RootView: View {
 }
 
 /// The loading screen: an opaque cover that takes every touch, so nothing half loaded shows or can
-/// be tapped, with the broadcasting logo once `showLogo`.
+/// be tapped. The one shown as the app opens takes over from the launch screen with the same still
+/// logo; any other starts blank. The logo broadcasts once the load is slow, and goes on while the
+/// cover fades.
 private struct LoadingCover: View {
-  let showLogo: Bool
+  let turning: Bool
+  @State private var opening: Bool
+  @State private var turned: Bool
+
+  /// A cover shown as the app opens when `opening`, its logo broadcasting once `turning`.
+  init(opening: Bool, turning: Bool) {
+    self.turning = turning
+    _opening = State(initialValue: opening)
+    _turned = State(initialValue: turning)
+  }
 
   var body: some View {
     ZStack {
       Color.launchPage
-      if showLogo {
-        Logo(loading: true)
+      if opening || turned {
+        // The launch screen's LaunchLogo is this size.
+        Logo(loading: turned)
           .frame(width: 56, height: 56)
           .transition(.opacity)
       }
@@ -88,7 +104,8 @@ private struct LoadingCover: View {
     .contentShape(.rect)
     .onTapGesture {}
     .gesture(DragGesture(minimumDistance: 0))
-    .animation(.easeOut(duration: 0.2), value: showLogo)
+    .onChange(of: turning) { turned = turned || turning }
+    .animation(.easeOut(duration: 0.2), value: turned)
     .accessibilityAddTraits(.isModal)
   }
 }

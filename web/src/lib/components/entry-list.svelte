@@ -5,6 +5,7 @@
   import Eye from "@lucide/svelte/icons/eye";
   import EyeOff from "@lucide/svelte/icons/eye-off";
   import Funnel from "@lucide/svelte/icons/funnel";
+  import Inbox from "@lucide/svelte/icons/inbox";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import SlidersHorizontal from "@lucide/svelte/icons/sliders-horizontal";
   import { copy } from "#lib/copy.ts";
@@ -406,7 +407,9 @@
       </div>
     {/if}
     <div
-      class={settling ? "transition-transform duration-200 ease-out" : ""}
+      class="{rows.length === 0 ? "flex min-h-full flex-col" : ""} {settling
+        ? "transition-transform duration-200 ease-out"
+        : ""}"
       style:transform={endShift === 0 ? undefined : `translateY(${endShift}px)`}
     >
       {#if shownFeed?.error}
@@ -434,11 +437,14 @@
           onstar={() => logFailure(reader.toggleStarFor(entry.id))}
         />
       {:else}
-        <p
-          class="text-muted flex min-h-40 items-center justify-center px-8 py-12 text-center text-sm"
-        >
-          {copy.noEntries}
-        </p>
+        <div class="flex min-h-40 flex-1 items-center justify-center">
+          <Inbox
+            class="text-faded size-18"
+            strokeWidth={1.125}
+            role="img"
+            aria-label={copy.noEntries}
+          />
+        </div>
       {/each}
       {#if showsListEnd(rows.length, reader.visible.length)}
         <!-- on a phone, pulling up past the end refreshes instead; the button stays there only for screen readers and the keyboard -->

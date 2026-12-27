@@ -1,13 +1,15 @@
 package cc.hafa.reader.ui
 
+import android.graphics.drawable.AdaptiveIconDrawable
 import android.provider.Settings
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -17,13 +19,18 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import cc.hafa.reader.R
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -82,6 +89,47 @@ fun animationsOn(): Boolean {
     }
 }
 
+/** How many steps the arcs have moved outward: counting up while [loading], then on to the still logo; zero with animations off. */
+@Composable
+private fun logoPhase(loading: Boolean): State<Double> {
+    val animate = animationsOn()
+    val phase = remember { mutableDoubleStateOf(0.0) }
+    LaunchedEffect(loading, animate) {
+        if (animate && (loading || phase.doubleValue % 2 != 0.0)) {
+            val stopAt = if (loading) null else ceil(phase.doubleValue / 2) * 2
+            var last = withFrameNanos { now -> now }
+            while (true) {
+                val now = withFrameNanos { frame -> frame }
+                phase.doubleValue += (now - last) / NANOS_PER_SECOND / STEP_SECONDS
+                last = now
+                if (stopAt != null && phase.doubleValue >= stopAt) {
+                    phase.doubleValue = stopAt
+                    break
+                }
+            }
+        }
+    }
+    return phase
+}
+
+/** Draws the arcs after [phase] steps and the dot, in the logo's own units. */
+private fun DrawScope.drawMarks(phase: Double) {
+    for (wave in wavesAt(phase)) {
+        if (wave.width > 0.01f) {
+            drawArc(
+                color = wave.color,
+                startAngle = -90f,
+                sweepAngle = 90f,
+                useCenter = false,
+                topLeft = Offset(CENTER_X - wave.radius, CENTER_Y - wave.radius),
+                size = Size(wave.radius * 2, wave.radius * 2),
+                style = Stroke(width = wave.width, cap = StrokeCap.Round),
+            )
+        }
+    }
+    drawCircle(AMBER, radius = DOT_RADIUS, center = Offset(CENTER_X, CENTER_Y))
+}
+
 /**
  * The Reader logo: a navy tile, an amber dot and two arcs. While [loading],
  * the arcs move outward from the dot; when it stops, they finish the step
@@ -90,23 +138,7 @@ fun animationsOn(): Boolean {
  */
 @Composable
 fun Logo(modifier: Modifier = Modifier, loading: Boolean = false, labeled: Boolean = true) {
-    val animate = animationsOn()
-    var phase by remember { mutableDoubleStateOf(0.0) }
-    LaunchedEffect(loading, animate) {
-        if (animate && (loading || phase % 2 != 0.0)) {
-            val stopAt = if (loading) null else ceil(phase / 2) * 2
-            var last = withFrameNanos { now -> now }
-            while (true) {
-                val now = withFrameNanos { frame -> frame }
-                phase += (now - last) / NANOS_PER_SECOND / STEP_SECONDS
-                last = now
-                if (stopAt != null && phase >= stopAt) {
-                    phase = stopAt
-                    break
-                }
-            }
-        }
-    }
+    val phase by logoPhase(loading)
     val label = stringResource(R.string.app_name)
     Canvas(if (labeled) modifier.semantics { contentDescription = label } else modifier) {
         val unit = size.minDimension / VIEW_SIZE
@@ -117,22 +149,41 @@ fun Logo(modifier: Modifier = Modifier, loading: Boolean = false, labeled: Boole
                 )
             }
             drawPath(tile, NAVY)
-            clipPath(tile) {
-                for (wave in wavesAt(phase)) {
-                    if (wave.width > 0.01f) {
-                        drawArc(
-                            color = wave.color,
-                            startAngle = -90f,
-                            sweepAngle = 90f,
-                            useCenter = false,
-                            topLeft = Offset(CENTER_X - wave.radius, CENTER_Y - wave.radius),
-                            size = Size(wave.radius * 2, wave.radius * 2),
-                            style = Stroke(width = wave.width, cap = StrokeCap.Round),
-                        )
-                    }
-                }
+            clipPath(tile) { drawMarks(phase) }
+        }
+    }
+}
+
+// Android draws a splash screen's icon with a background 160dp across in the device's icon shape, and the 108-unit
+// drawable over it 240dp across, so the background covers the middle 72 units.
+private val SPLASH_SIZE = 160.dp
+private const val ICON_UNITS = 72f
+private const val ICON_INSET = (108f - ICON_UNITS) / 2
+
+// where res/drawable/ic_launcher_foreground.xml puts the marks
+private const val ICON_SCALE = 0.9f
+private const val ICON_X = 26.07f
+private const val ICON_Y = 24.32f
+
+/**
+ * The logo just as Android's splash screen shows it, its arcs moving outward
+ * from that still pose while [loading], so the loading screen can take over
+ * from it unseen.
+ */
+@Composable
+fun SplashLogo(loading: Boolean) {
+    val phase by logoPhase(loading)
+    val label = stringResource(R.string.app_name)
+    val pixels = with(LocalDensity.current) { SPLASH_SIZE.roundToPx() }
+    val shape = remember(pixels) {
+        AdaptiveIconDrawable(null, null).apply { setBounds(0, 0, pixels, pixels) }.iconMask.asComposePath()
+    }
+    Canvas(Modifier.size(SPLASH_SIZE).semantics { contentDescription = label }) {
+        drawPath(shape, NAVY)
+        scale(size.width / ICON_UNITS, pivot = Offset.Zero) {
+            translate(ICON_X - ICON_INSET, ICON_Y - ICON_INSET) {
+                scale(ICON_SCALE, pivot = Offset.Zero) { drawMarks(phase) }
             }
-            drawCircle(AMBER, radius = DOT_RADIUS, center = Offset(CENTER_X, CENTER_Y))
         }
     }
 }

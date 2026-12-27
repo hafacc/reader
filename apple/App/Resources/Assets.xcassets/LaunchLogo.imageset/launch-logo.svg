@@ -1,0 +1,7 @@
+<!-- The still logo as Logo.swift draws it 56 points across, its tile's corners the path SwiftUI gives a continuous corner of 15, so the loading screen takes over from the launch screen unseen. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 64 64">
+  <path d="M64 32 L64 41.07 C64 47.6726 64 50.9739 62.8763 54.5276 C61.4641 58.4076 58.4076 61.4641 54.5276 62.8763 C50.9739 64 47.6726 64 41.07 64 L22.93 64 C16.3274 64 13.0261 64 9.47241 62.8763 C5.59236 61.4641 2.5359 58.4076 1.12367 54.5276 C0 50.9739 0 47.6726 0 41.07 L0 22.93 C0 16.3274 0 13.0261 1.12367 9.47241 C2.5359 5.59236 5.59236 2.5359 9.47241 1.12367 C13.0261 0 16.3274 0 22.93 0 L41.07 0 C47.6726 0 50.9739 0 54.5276 1.12367 C58.4076 2.5359 61.4641 5.59236 62.8763 9.47241 C64 13.0261 64 16.3274 64 22.93 Z" fill="#16233f"/>
+  <path d="M19 28.2 A16.8 16.8 0 0 1 35.8 45" fill="none" stroke="#ffffff" stroke-width="8.1" stroke-linecap="round"/>
+  <path d="M19 15 A30 30 0 0 1 49 45" fill="none" stroke="#8fb4ec" stroke-width="8.1" stroke-linecap="round"/>
+  <circle cx="19" cy="45" r="6" fill="#f39a1e"/>
+</svg>

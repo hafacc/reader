@@ -26,6 +26,8 @@
     case signedOut = "signed-out"
     /// First run: no feeds.
     case empty
+    /// A list with nothing unread in it.
+    case caughtUp = "caught-up"
     /// The loading screen.
     case loading
     /// The contact page.
@@ -113,6 +115,10 @@
       case .contact: app.show(.contact)
       case .privacy: app.show(.privacy)
       case .failing: app.pick(.feedView(feedId("https://signal.example.org/feed")))
+      case .caughtUp:
+        app.pick(.all)
+        app.model.markAllRead()
+        app.model.letIn()
       case .list, .empty, .loading, .storeFailed, nil: app.pick(.all)
       }
     }

@@ -149,6 +149,9 @@ final class AppModel {
       || loadingBusy(model.state, syncUi.report, awaited: accountAwaited)
   }
 
+  /// Whether the loading screen covers what the screens draw now; see `covers`.
+  var covered: Bool { covers(loading.gate, drawn: state, letIns: model.state.letIns) }
+
   /// Start the opening checks; call once, when the app shows.
   func start() {
     Task {

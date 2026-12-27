@@ -1,6 +1,7 @@
 package cc.hafa.reader
 
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,6 +18,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // The loading screen under it shows the same logo, so it goes at once rather than with Android's own fade.
+            splashScreen.setOnExitAnimationListener { splash ->
+                splash.remove()
+                // Removing it puts back the system bar colors the theme gives.
+                enableEdgeToEdge()
+                viewModel.splashEnded()
+            }
+        } else {
+            window.setBackgroundDrawableResource(R.color.page)
+        }
         setContent {
             ReaderTheme(viewModel.readingFont) {
                 ReaderScreen(viewModel)
