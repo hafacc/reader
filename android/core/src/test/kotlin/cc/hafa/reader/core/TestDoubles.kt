@@ -88,6 +88,7 @@ internal class MemoryPreferences : ReaderPreferences {
     override var unreadOnly = true
     override var lastView = "all"
     override var readingFont = ReadingFont.Literata
+    override var delayPending = false
 }
 
 /** Answers by address; anything unknown does not answer. */

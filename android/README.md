@@ -9,8 +9,9 @@ Signing in with Google turns on sync with the web app and other devices.
   state rules (`ReaderModel`). Its tests read `../shared/fixtures` in place.
   `core/sync/` ports `../web/src/lib/sync`: the same Firestore documents,
   merge rule and steps, behind interfaces the tests fake.
-- `app/` — the Android app: Room storage, a WorkManager job that checks due
-  feeds, the Compose screens, and Firebase (`app/.../sync/`).
+- `app/` — the Android app: Room storage, an alarm and the WorkManager job it
+  starts to check due feeds, the Compose screens, and Firebase
+  (`app/.../sync/`).
 
 ## Sync
 

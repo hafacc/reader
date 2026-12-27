@@ -769,6 +769,89 @@ class ReaderModelTest {
     }
 
     @Test
+    fun `a late check that missed articles is told once, and never when the app is not held back`() = runTest {
+        val model = model()
+        val address = "https://a.example/feed"
+        model.addWithItems(address, "one", "two")
+        suspend fun checkLate(round: Int) {
+            now = model.state.value.feeds.single().schedule.nextFetch + 2 * DELAYED_MS
+            fetcher.answers[address] = FetchOutcome(status = 200, text = rss(address, "new $round", "newer $round"))
+            model.refreshDue()
+        }
+        assertFalse(model.takeDelayPrompt(restricted = true))
+        checkLate(1)
+        assertTrue(model.delayPending.value)
+        assertTrue(preferences.delayPending)
+        assertTrue(model.takeDelayPrompt(restricted = true))
+        assertFalse(preferences.delayPending)
+        assertFalse(model.takeDelayPrompt(restricted = true))
+        checkLate(2)
+        assertTrue(model.takeDelayPrompt(restricted = true))
+        checkLate(3)
+        assertFalse(model.takeDelayPrompt(restricted = false))
+    }
+
+    @Test
+    fun `a run at the next alarm checks the feed early`() = runTest {
+        val model = model()
+        assertEquals(null, model.nextAlarm())
+        model.addWithItems("https://a.example/feed", "one")
+        val before = model.state.value.feeds.single().schedule
+        now = checkNotNull(model.nextAlarm())
+        assertTrue(now < before.nextFetch)
+        model.refreshDue()
+        assertEquals(now, model.state.value.feeds.single().schedule.lastChecked)
+    }
+
+    @Test
+    fun `a check without a network leaves the feed due`() = runTest {
+        var online = true
+        val model = ReaderModel(
+            store,
+            preferences,
+            fetcher,
+            backgroundScope,
+            clock = { now },
+            workDispatcher = StandardTestDispatcher(testScheduler),
+            minRefreshMillis = 0,
+            online = { online },
+        )
+        model.addWithItems("https://a.example/feed", "one")
+        now += MAX_INTERVAL_MS
+        val before = model.state.value.feeds.single().schedule
+        fetcher.answers["https://a.example/feed"] = FetchOutcome(status = 0)
+        online = false
+        model.refreshDue()
+        assertEquals(before, model.state.value.feeds.single().schedule)
+        online = true
+        model.refreshDue()
+        assertEquals(1, model.state.value.feeds.single().schedule.failures)
+        assertTrue(model.state.value.feeds.single().schedule.nextFetch > now)
+    }
+
+    @Test
+    fun `a fetch frozen partway leaves the feed due`() = runTest {
+        val model = model()
+        model.addWithItems("https://a.example/feed", "one")
+        now += MAX_INTERVAL_MS
+        val before = model.state.value.feeds.single().schedule
+        fetcher.answers["https://a.example/feed"] = FetchOutcome(status = 0)
+        for ((took, failures) in listOf(5 * 60_000L to 0, FETCH_TIMEOUT_MS to 1)) {
+            val gate = CompletableDeferred<Unit>()
+            fetcher.gates["https://a.example/feed"] = gate
+            val checking = launch { model.refreshDue() }
+            runCurrent()
+            now += took
+            gate.complete(Unit)
+            checking.join()
+            assertEquals(failures, model.state.value.feeds.single().schedule.failures)
+            if (failures == 0) {
+                assertEquals(before, model.state.value.feeds.single().schedule)
+            }
+        }
+    }
+
+    @Test
     fun `opening checks every feed, due ones first, waiting no longer than its limit`() = runTest {
         val first = model()
         first.addWithItems("https://a.example/feed", "one")

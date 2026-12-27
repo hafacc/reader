@@ -222,11 +222,37 @@ public struct CheckResult: Sendable, Hashable {
   public var schedule: FeedSchedule
   /// The feed's contents, when they changed since the last check.
   public var pulled: ParsedFeed?
+  /// Whether it overlaps the check before too little (see ``overlapShare``), so articles may have
+  /// been missed.
+  public var gap: Bool
 
   /// A result.
-  public init(schedule: FeedSchedule, pulled: ParsedFeed?) {
+  public init(schedule: FeedSchedule, pulled: ParsedFeed?, gap: Bool = false) {
     self.schedule = schedule
     self.pulled = pulled
+    self.gap = gap
+  }
+}
+
+/// Share of the items two checks in a row could both show, below which they overlap too little and
+/// the next check comes sooner.
+public let overlapShare = 0.5
+
+/// Longest wait, in milliseconds, after a changed check that overlaps the one before it too
+/// little: the shortest wait when nothing is left of it, half the time between the two when under
+/// ``overlapShare`` is; nil for no limit. Compared with the shorter of the two lists, so a feed
+/// that only shows fewer items is left alone.
+private func overlapLimit(_ schedule: FeedSchedule, _ parsed: ParsedFeed, _ now: Int64) -> Int64? {
+  let before = Set(schedule.guids)
+  let shown = Set(parsed.entries.map(\.guid))
+  let comparable = min(before.count, shown.count)
+  let kept = shown.intersection(before).count
+  if comparable == 0 || Double(kept) >= Double(comparable) * overlapShare {
+    return nil
+  } else if kept == 0 {
+    return minIntervalMs
+  } else {
+    return max(minIntervalMs, (now - schedule.lastChecked) / 2)
   }
 }
 
@@ -235,10 +261,19 @@ private func lastCheckOr(_ schedule: FeedSchedule, _ now: Int64) -> Int64 {
   schedule.lastChecked == 0 ? now : schedule.lastChecked
 }
 
+/// Whether a check found none of the last one's items, of more than one. How much was missed is
+/// then unknown, so what the feed was thought to do was wrong or is out of date.
+private func lostTrack(_ schedule: FeedSchedule, _ parsed: ParsedFeed) -> Bool {
+  let known = Set(schedule.guids)
+  return known.count > 1 && parsed.entries.count > 1
+    && !parsed.entries.contains { entry in known.contains(entry.guid) }
+}
+
+/// The feed's model after a changed check, begun again on a first look and when track was lost.
 private func learn(_ schedule: FeedSchedule, _ parsed: ParsedFeed, _ now: Int64) -> FeedModel {
-  if schedule.lastChecked == 0 {
+  if schedule.lastChecked == 0 || lostTrack(schedule, parsed) {
     let published = parsed.entries.map(\.published)
-    return learnPattern(observeWindow(schedule.model, published: published), published: published)
+    return learnPattern(observeWindow(prior, published: published), published: published)
   } else {
     let known = Set(schedule.guids)
     let added = parsed.entries.filter { entry in !known.contains(entry.guid) }
@@ -293,18 +328,17 @@ private func changed(
   let details = feedDetails(parsed)
   let added = parsed.entries.count { entry in !known.contains(entry.guid) }
   let news = schedule.hash.isEmpty || details != schedule.details || added > 0
-  // Every item new means more may have been missed, so look again soon to measure the rate.
-  let saturated = !known.isEmpty && added > 0 && added == parsed.entries.count
   var updated = succeeded(schedule, now, learn(schedule, parsed, now), outcome.hint)
-  if saturated {
-    updated.nextFetch = now + max(minIntervalMs, outcome.hint)
+  let limit = overlapLimit(schedule, parsed, now)
+  if let limit {
+    updated.nextFetch = min(updated.nextFetch, now + max(limit, outcome.hint))
   }
   updated.hash = hash
   updated.etag = outcome.etag
   updated.lastModified = outcome.lastModified
   updated.guids = parsed.entries.map(\.guid)
   updated.details = details
-  return CheckResult(schedule: updated, pulled: news ? parsed : nil)
+  return CheckResult(schedule: updated, pulled: news ? parsed : nil, gap: limit != nil)
 }
 
 /// Fold one fetch of a feed into its schedule.
@@ -348,6 +382,15 @@ public func checkOutcome(_ schedule: FeedSchedule, url: String, outcome: FetchOu
       }
     return CheckResult(schedule: failed(schedule, now, problem, outcome.hint), pulled: nil)
   }
+}
+
+/// Whether a check of a feed on `schedule` came so late that articles were probably missed: more
+/// than ``overdueMs`` after the feed was due, leaving a gap since the check before. One that fell
+/// due by `offlineAt`, when the device was last seen without a network, does not count.
+public func wasDelayed(
+  _ schedule: FeedSchedule, _ result: CheckResult, checkedAt: Int64, offlineAt: Int64
+) -> Bool {
+  result.gap && schedule.nextFetch > offlineAt && checkedAt - schedule.nextFetch > overdueMs
 }
 
 /// Failures in a row before a feed shows as failing.

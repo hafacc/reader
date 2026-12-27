@@ -31,15 +31,18 @@ import {
 } from "../../shared/src/queue.ts";
 import {
   hintFromHeaders,
+  MIN_INTERVAL_MS,
+  nextWakeAt,
   planRefresh,
   refreshProbability,
   SMALL_REFRESH,
+  wakeBatch,
 } from "../../shared/src/schedule.ts";
 
 // Name of the timer that wakes the extension to check due feeds.
 const DUE_ALARM = "due";
-// Minutes between those wakes.
-const DUE_CHECK_MINUTES = 5;
+// Minutes until the timer wakes it again when the wake before never set the next one, as when Chrome stopped it.
+const FALLBACK_MINUTES = MIN_INTERVAL_MS / 60_000;
 // Most requests open at once in all.
 const PULL_CONCURRENCY = 8;
 // Most requests open at once to one host.
@@ -256,17 +259,26 @@ async function checkOne(
   if (answer === undefined && timeoutMs < FETCH_TIMEOUT_MS) {
     result = undefined;
   } else {
-    result = await judge(feed, answer ?? NO_ANSWER, now);
+    const outcome = answer ?? NO_ANSWER;
+    // With no network the site was never asked, so the feed stays due rather than backing off.
+    result =
+      outcome.status === 0 && !outcome.insecure && !navigator.onLine
+        ? { feed, pulled: undefined }
+        : await judge(feed, outcome, now);
   }
   return result;
 }
 
 let keepAlive: ReturnType<typeof setInterval> | undefined;
 
+/** Keep Chrome from stopping the extension while checks are under way, and set the next wake once they are done. */
 function updateKeepAlive(busy: boolean): void {
   if (!busy) {
-    clearInterval(keepAlive);
-    keepAlive = undefined;
+    if (keepAlive !== undefined) {
+      clearInterval(keepAlive);
+      keepAlive = undefined;
+      aimAlarm().catch(() => undefined);
+    }
   } else if (keepAlive === undefined) {
     keepAlive = setInterval(() => {
       chrome.runtime.getPlatformInfo().catch(() => undefined);
@@ -359,6 +371,20 @@ function enqueue(
   });
 }
 
+/** A check of a feed at its scheduled odds of news. */
+function scheduledRequest(
+  feed: ScheduledFeed,
+  now: number,
+  foreground: boolean,
+): CheckRequest {
+  return {
+    feed,
+    probability: refreshProbability(feed, now),
+    foreground,
+    timeoutMs: FETCH_TIMEOUT_MS,
+  };
+}
+
 /**
  * Queue checks, at their scheduled odds of news, of the tracked feeds
  * `include` picks, those `foreground` picks waited for by the caller.
@@ -370,12 +396,7 @@ function queueScheduled(
   return enqueue((tracked, now) =>
     tracked
       .filter((feed) => include(feed, now))
-      .map((feed) => ({
-        feed,
-        probability: refreshProbability(feed, now),
-        foreground: foreground(feed, now),
-        timeoutMs: FETCH_TIMEOUT_MS,
-      })),
+      .map((feed) => scheduledRequest(feed, now, foreground(feed, now))),
   );
 }
 
@@ -402,9 +423,11 @@ async function checkAll(): Promise<void> {
   );
 }
 
-/** Check the feeds that are due and resolve once they are saved. */
-async function checkDue(): Promise<void> {
-  const checks = await queueDue();
+/** Check the feeds that are due, and those that may go along with them, and resolve once they are saved. */
+async function checkBatch(): Promise<void> {
+  const checks = await enqueue((tracked, now) =>
+    wakeBatch(tracked, now).map((feed) => scheduledRequest(feed, now, false)),
+  );
   await Promise.all(checks.map(({ check }) => check.stored));
 }
 
@@ -522,6 +545,7 @@ async function handle(request: ExtensionRequest): Promise<ExtensionResponse> {
     response = { type: "fetched", ...(outcome ?? NO_ANSWER) };
   } else if (request.type === "track") {
     await track(request.feeds);
+    await aimAlarm();
     response = { type: "tracked" };
   } else if (request.type === "refresh") {
     await refresh(request.feedIds);
@@ -545,14 +569,35 @@ async function handle(request: ExtensionRequest): Promise<ExtensionResponse> {
   return response;
 }
 
+/** Set the one timer to the next feed's check, repeating after `FALLBACK_MINUTES` until set again; none while nothing is tracked. */
+function aimAlarm(): Promise<void> {
+  return exclusive(async () => {
+    const tracked = await loadTracked();
+    const when = nextWakeAt(
+      tracked.map((feed) => feed.nextFetch),
+      Date.now(),
+    );
+    if (when === undefined) {
+      await chrome.alarms.clear(DUE_ALARM);
+    } else {
+      await chrome.alarms.create(DUE_ALARM, {
+        when,
+        periodInMinutes: FALLBACK_MINUTES,
+      });
+    }
+  });
+}
+
+function resetAlarm(): void {
+  aimAlarm().catch(() => undefined);
+}
+
 function ensureAlarm(): void {
   chrome.alarms
     .get(DUE_ALARM)
     .then(async (existing) => {
       if (!existing) {
-        await chrome.alarms.create(DUE_ALARM, {
-          periodInMinutes: DUE_CHECK_MINUTES,
-        });
+        await aimAlarm();
       }
     })
     .catch(() => undefined);
@@ -582,11 +627,14 @@ chrome.runtime.onMessageExternal.addListener(
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === DUE_ALARM) {
-    checkDue().catch(() => undefined);
+    checkBatch()
+      .catch(() => undefined)
+      .finally(resetAlarm);
   }
 });
 
-chrome.runtime.onInstalled.addListener(ensureAlarm);
+// An update may find a timer an older version set.
+chrome.runtime.onInstalled.addListener(resetAlarm);
 chrome.runtime.onStartup.addListener(ensureAlarm);
 // Chrome can drop alarms (on restart, or when the extension is turned off and on), so check on every wake.
 ensureAlarm();

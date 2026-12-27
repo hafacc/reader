@@ -13,7 +13,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -27,11 +29,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cc.hafa.reader.R
 import cc.hafa.reader.core.GatePhase
@@ -60,15 +64,32 @@ fun ReaderScreen(viewModel: ReaderViewModel) {
     }
     val snackbarHostState = remember { SnackbarHostState() }
     val resources = LocalResources.current
-    LaunchedEffect(viewModel, resources) {
+    val context = LocalContext.current
+    LaunchedEffect(viewModel, resources, context) {
         viewModel.notices.collect { notice ->
             val message = when (notice) {
                 is Notice.Text -> resources.getString(notice.text)
                 is Notice.Count -> resources.getQuantityString(notice.text, notice.count, NumberFormat.getInstance().format(notice.count))
+                is Notice.DelayedChecks -> resources.getString(R.string.checks_delayed)
                 is Notice.Problem -> problemText(resources, notice.problem)
             }
-            snackbarHostState.showSnackbar(message, withDismissAction = true)
+            if (notice == Notice.DelayedChecks) {
+                val action = resources.getString(R.string.open_settings)
+                val result = snackbarHostState.showSnackbar(message, action, withDismissAction = true, duration = SnackbarDuration.Long)
+                if (result == SnackbarResult.ActionPerformed && !openBatterySetting(context)) {
+                    snackbarHostState.showSnackbar(resources.getString(R.string.settings_open_failed), withDismissAction = true)
+                }
+            } else {
+                snackbarHostState.showSnackbar(message, withDismissAction = true)
+            }
         }
+    }
+    val delayPending by viewModel.model.delayPending.collectAsStateWithLifecycle()
+    LifecycleResumeEffect(viewModel, context, delayPending) {
+        if (delayPending && viewModel.model.takeDelayPrompt(restricted = isBatteryOptimized(context))) {
+            viewModel.notify(Notice.DelayedChecks)
+        }
+        onPauseOrDispose {}
     }
     CompositionLocalProvider(LocalUriHandler provides safeLinks, LocalSnackbarHostState provides snackbarHostState) {
         Box(

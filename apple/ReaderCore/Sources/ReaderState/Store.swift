@@ -74,6 +74,9 @@ public protocol ReaderPreferences: AnyObject {
 
   /// The font for article text and titles on this device; not synced.
   var readingFont: ReadingFont { get set }
+
+  /// Whether a late check probably missed articles and the person has not been told; not synced.
+  var delayPending: Bool { get set }
 }
 
 /// The font for article text and titles; the rest of the interface stays in Public Sans.

@@ -102,6 +102,9 @@ sealed interface Notice {
         val count: Int,
     ) : Notice
 
+    /** Android delays the background checks; its button opens the setting that stops it. */
+    data object DelayedChecks : Notice
+
     /** Why a feed cannot be added. */
     data class Problem(
         /** What went wrong. */

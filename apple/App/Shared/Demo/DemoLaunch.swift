@@ -14,6 +14,8 @@
     case article
     /// Harbor Daily's view settings.
     case settings
+    /// All items with the message about delayed checks.
+    case delayed
     /// An article's filters.
     case filters
     /// Adding a feed.
@@ -103,6 +105,9 @@
           app.openEntry(entry.id)
           app.sheet = .filters
         }
+      case .delayed:
+        app.pick(.all)
+        app.notify(Copy.checksDelayed, action: .openSettings)
       case .add: app.sheet = .add
       case .account, .signedOut: app.show(.account)
       case .contact: app.show(.contact)

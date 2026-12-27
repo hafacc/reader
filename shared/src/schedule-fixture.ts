@@ -9,6 +9,7 @@ import {
   learnPattern,
   missProbability,
   newProbability,
+  nextWakeAt,
   observe,
   observeWindow,
   type PlannableFeed,
@@ -18,6 +19,7 @@ import {
   planRefresh,
   retryInterval,
   updatePattern,
+  wakeBatch,
 } from "./schedule.ts";
 
 const HOUR = 60 * 60 * 1000;
@@ -95,6 +97,14 @@ export function computeCase(
         foreground: plan.foreground,
       };
     },
+    wakeBatch: () =>
+      wakeBatch(
+        // biome-ignore lint/nursery/noUnsafeTypeAssertion: fixture inputs are written by `buildScheduleFixture`
+        input.feeds as PlanFeed[],
+        asNumber(input.nowMs),
+      ).map((feed) => feed.id),
+    nextWakeAt: () =>
+      nextWakeAt(asNumbers(input.nextChecks), asNumber(input.nowMs)) ?? null,
     hintFromHeaders: () =>
       hintFromHeaders(
         // biome-ignore lint/nursery/noUnsafeTypeAssertion: fixture inputs are written by `buildScheduleFixture`
@@ -118,9 +128,7 @@ export function computeCase(
         asNumber(input.elapsedMs),
       ),
     learnPattern: () => learnPattern(model, asNumbers(input.published)),
-    patternFactors: () =>
-      // biome-ignore lint/nursery/noUnsafeTypeAssertion: fixture inputs are written by `buildScheduleFixture`
-      patternFactors(input.pattern as PostingPattern | undefined),
+    patternFactors: () => patternFactors(model),
   };
   const compute = computers[section];
   if (compute === undefined) {
@@ -136,7 +144,13 @@ function weeklyPosts(weeks: number, offsetMs: number): number[] {
   );
 }
 
-type ModelName = "prior" | "busy" | "quiet" | "monday" | "weekdays";
+type ModelName =
+  | "prior"
+  | "busy"
+  | "quiet"
+  | "monday"
+  | "justAdded"
+  | "weekdays";
 
 function models(): Record<ModelName, FeedModel> {
   return {
@@ -146,6 +160,14 @@ function models(): Record<ModelName, FeedModel> {
     monday: learnPattern(
       { alpha: 13, beta: 91, capacity: 4 },
       weeklyPosts(104, 9 * HOUR),
+    ),
+    // 20 items over 14 hours of one Monday: too short a look to say when it posts.
+    justAdded: learnPattern(
+      observeWindow(
+        PRIOR,
+        Array.from({ length: 20 }, (_, index) => MONDAY + index * 0.7 * HOUR),
+      ),
+      Array.from({ length: 20 }, (_, index) => MONDAY + index * 0.7 * HOUR),
     ),
     weekdays: learnPattern(
       { alpha: 60, beta: 20, capacity: 10 },
@@ -218,6 +240,33 @@ function planFeeds(nowMs: number): PlanFeed[] {
   ];
 }
 
+/** Feeds around the edges of being taken along by a wake at `nowMs`, none due yet. */
+function wakeFeeds(nowMs: number): PlanFeed[] {
+  const { busy } = models();
+  function waiting(id: string, agoMs: number, model = busy): PlanFeed {
+    const lastChecked = nowMs - agoMs;
+    return {
+      id,
+      model,
+      lastChecked,
+      nextFetch: Math.ceil(lastChecked + chooseInterval(model, lastChecked)),
+      failures: 0,
+    };
+  }
+  const wait = chooseInterval(busy, nowMs);
+  const soon = waiting("soon", wait - 0.75 * HOUR);
+  const quick = { alpha: 4000, beta: 40, capacity: 20 };
+  return [
+    soon,
+    waiting("later", wait - 1.25 * HOUR),
+    waiting("just checked", 0.1 * chooseInterval(quick, nowMs), quick),
+    { ...soon, id: "failing", failures: 1 },
+    { ...soon, id: "site asked", nextFetch: soon.nextFetch + 0.1 * HOUR },
+    { ...soon, id: "overlapped too little", nextFetch: nowMs + 0.1 * HOUR },
+    { ...soon, id: "never checked", lastChecked: 0 },
+  ];
+}
+
 /** Build the schedule fixture from the TypeScript implementation. */
 export function buildScheduleFixture(): ScheduleFixture {
   const known = Object.values(models());
@@ -281,6 +330,36 @@ export function buildScheduleFixture(): ScheduleFixture {
         (nowMs) => ({ nowMs, feeds: planFeeds(nowMs) }),
       ),
     ),
+    wakeBatch: cases("wakeBatch", [
+      { nowMs: MONDAY + 30 * DAY, feeds: wakeFeeds(MONDAY + 30 * DAY) },
+      {
+        nowMs: MONDAY + 30 * DAY,
+        feeds: [
+          ...wakeFeeds(MONDAY + 30 * DAY),
+          {
+            id: "due",
+            model: PRIOR,
+            lastChecked: MONDAY + 29 * DAY,
+            nextFetch: MONDAY + 30 * DAY,
+            failures: 0,
+          },
+          {
+            id: "failing due",
+            model: PRIOR,
+            lastChecked: MONDAY + 29 * DAY,
+            nextFetch: MONDAY + 30 * DAY - HOUR,
+            failures: 3,
+          },
+        ],
+      },
+      { nowMs: MONDAY, feeds: [] },
+    ]),
+    nextWakeAt: cases("nextWakeAt", [
+      { nextChecks: [], nowMs: MONDAY },
+      { nextChecks: [MONDAY + 3 * HOUR, MONDAY + 2 * HOUR], nowMs: MONDAY },
+      { nextChecks: [MONDAY + 3 * HOUR, MONDAY + 60_000], nowMs: MONDAY },
+      { nextChecks: [0, MONDAY + 3 * HOUR], nowMs: MONDAY },
+    ]),
     hintFromHeaders: cases(
       "hintFromHeaders",
       [
@@ -341,8 +420,13 @@ export function buildScheduleFixture(): ScheduleFixture {
       },
     ]),
     patternFactors: cases("patternFactors", [
-      {},
-      { pattern: updatePattern(undefined, weeklyPosts(8, 9 * HOUR), 0) },
+      { model: PRIOR },
+      ...[3.9, 4, 13.9, 14, 44.9, 45].map((beta) => ({
+        model: learnPattern(
+          { alpha: 9, beta, capacity: 10 },
+          weeklyPosts(8, 9 * HOUR),
+        ),
+      })),
     ]),
   };
   return { version: 1, sections };

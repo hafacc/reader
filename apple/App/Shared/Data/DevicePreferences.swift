@@ -5,6 +5,7 @@ import ReaderSync
 private let unreadKey = "unread-only"
 private let viewKey = "view"
 private let readingFontKey = "reading-font"
+private let delayPendingKey = "delay-pending"
 // stored values, the same as the web's and Android's
 private let literataValue = "literata"
 private let publicSansValue = "public-sans"
@@ -38,6 +39,12 @@ final class DeviceReaderPreferences: ReaderPreferences {
       defaults.set(
         newValue == .publicSans ? publicSansValue : literataValue, forKey: readingFontKey)
     }
+  }
+
+  /// Whether a late check probably missed articles and the person has not been told.
+  var delayPending: Bool {
+    get { defaults.bool(forKey: delayPendingKey) }
+    set { defaults.set(newValue, forKey: delayPendingKey) }
   }
 }
 

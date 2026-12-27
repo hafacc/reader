@@ -189,6 +189,7 @@ final class MemoryPreferences: ReaderPreferences {
   var unreadOnly = true
   var lastView = "all"
   var readingFont = ReadingFont.literata
+  var delayPending = false
 }
 
 /// Answers by address; anything unknown does not answer.

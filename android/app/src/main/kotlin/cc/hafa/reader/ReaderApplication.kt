@@ -19,6 +19,8 @@ import cc.hafa.reader.sync.AndroidSyncBackend
 import cc.hafa.reader.sync.FirebaseAccountAuth
 import cc.hafa.reader.sync.SharedSyncPreferences
 import cc.hafa.reader.sync.SyncConfig
+import cc.hafa.reader.work.BackgroundRuns
+import cc.hafa.reader.work.RefreshAlarm
 import cc.hafa.reader.work.RefreshWorker
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
@@ -33,6 +35,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.lang.ref.WeakReference
@@ -94,8 +98,11 @@ class ReaderApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        RefreshWorker.schedule(this)
+        RefreshAlarm.restore(this)
+        RefreshWorker.cancelOld(this)
+        scope.launch { BackgroundRuns.log(this@ReaderApplication) }
         registerActivityLifecycleCallbacks(ShownActivityTracker())
+        scope.launch { aimAsFeedsChange() }
         scope.launch {
             var started = false
             try {
@@ -132,6 +139,19 @@ class ReaderApplication : Application() {
                 }
             }
         }
+    }
+
+    /** Set the background alarm once the stored feeds are loaded and each time feeds are added, moved or removed. */
+    private suspend fun aimAsFeedsChange() {
+        model.load()
+        model.state
+            .map { state -> state.feeds }
+            .distinctUntilChanged { before, after -> before === after }
+            .map { feeds -> feeds.map { feed -> feed.id to feed.url } }
+            .distinctUntilChanged()
+            .collect {
+                RefreshAlarm.aim(this)
+            }
     }
 
     /** Keeps the activity on show, which the Google account chooser opens over. */
@@ -176,6 +196,7 @@ class ReaderApplication : Application() {
                 startedActivities = 0
                 dueTimer?.cancel()
                 dueTimer = null
+                scope.launch { RefreshAlarm.aim(this@ReaderApplication) }
             }
         }
 

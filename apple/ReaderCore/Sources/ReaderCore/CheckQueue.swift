@@ -234,6 +234,22 @@ public actor CheckQueue {
     }
   }
 
+  /// Stop the checks no one waits for: save what they found, start no more, and drop the answers of
+  /// those still running, which the app may be suspended before hearing. Their feeds stay as they
+  /// were. Returns once the save is done.
+  public func stopBackground() async {
+    let stopped = (queued + inFlight).filter { item in !item.current.foreground }
+    queued.removeAll { item in !item.current.foreground }
+    stopped.forEach(release)
+    let saving = checking.values.filter { item in !item.current.foreground }
+    saveIfReady(now: true)
+    pump()
+    reportBusy()
+    for item in saving {
+      await item.stored.wait()
+    }
+  }
+
   private func isInFlight(_ item: QueuedCheck) -> Bool {
     inFlight.contains { running in running === item }
   }
@@ -276,8 +292,14 @@ public actor CheckQueue {
     }
   }
 
+  private func isStopped(_ item: QueuedCheck) -> Bool {
+    checking[item.feedId] !== item
+  }
+
   private func release(_ item: QueuedCheck) {
-    checking.removeValue(forKey: item.feedId)
+    if !isStopped(item) {
+      checking.removeValue(forKey: item.feedId)
+    }
     item.settled.complete()
     item.stored.complete()
   }
@@ -304,7 +326,7 @@ public actor CheckQueue {
   private func finish(_ item: QueuedCheck, _ attempt: Attempt) {
     inFlight.removeAll { running in running === item }
     activeByHost[item.host] = (activeByHost[item.host] ?? 1) - 1
-    switch attempt {
+    switch isStopped(item) ? .gone : attempt {
     case .gone:
       release(item)
     case .retry:
@@ -344,12 +366,13 @@ public actor CheckQueue {
     saveIfReady()
   }
 
-  private func saveIfReady() {
+  private func saveIfReady(now: Bool = false) {
     let foregroundLeft =
       queued.contains { candidate in candidate.current.foreground }
       || inFlight.contains { candidate in candidate.current.foreground }
     let ready =
-      (!foregroundLeft && unsaved.contains { candidate, _ in candidate.current.foreground })
+      now
+      || (!foregroundLeft && unsaved.contains { candidate, _ in candidate.current.foreground })
       || unsaved.count >= limits.saveBatch
       || clock() - lastSave >= limits.saveIntervalMs
       || (queued.isEmpty && inFlight.isEmpty)

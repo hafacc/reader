@@ -16,9 +16,11 @@ public func markedHttp(_ feed: Feed) -> Feed {
   return marked
 }
 
-/// Time between checks of due feeds while the app is on screen, in milliseconds: as often as the
-/// extension's timer wakes.
+/// Time between checks of due feeds while the app is on screen, in milliseconds.
 public let dueCheckMs: Int64 = 5 * 60_000
+
+// How far past its time limit, in milliseconds, a fetch must end to show the system suspended it.
+private let frozenMarginMs: Int64 = 10_000
 
 /// Shortest time the refreshing marks stay on, so a quick check is still seen.
 public let minRefreshMs: Int64 = 700
@@ -298,6 +300,8 @@ public final class ReaderModel {
   @ObservationIgnored private let waits: any SyncClock
   @ObservationIgnored private let minRefreshMillis: Int64
   @ObservationIgnored private let onBackgroundWork: @MainActor () -> Void
+  // When a check last found the device without a network, in milliseconds since the epoch.
+  @ObservationIgnored private var offlineAt: Int64 = 0
   @ObservationIgnored private let savingData: @MainActor () -> Bool
   @ObservationIgnored private let online: @MainActor () -> Bool
 
@@ -352,6 +356,7 @@ public final class ReaderModel {
     self.waits = waits
     self.minRefreshMillis = minRefreshMillis
     self.onBackgroundWork = onBackgroundWork
+    delayPending = preferences.delayPending
     self.savingData = savingData
     self.online = online
     let (stream, continuation) = AsyncStream.makeStream(of: Write.self)
@@ -398,6 +403,10 @@ public final class ReaderModel {
     host.model = self
     scheduleSnapshot()
   }
+
+  /// Whether a late check probably missed articles and the person has not been told (see
+  /// ``takeDelayPrompt(restricted:)``).
+  public private(set) var delayPending: Bool
 
   /// Whether the device asks to save data, so no picture is fetched ahead.
   public func savesData() -> Bool {
@@ -1218,39 +1227,74 @@ public final class ReaderModel {
   /// data is loaded. Call it every ``dueCheckMs`` while the app is on screen.
   public func queueDue() async {
     if state.loaded {
-      _ = await queue.enqueue(dueRequests(clock()))
+      let now = clock()
+      let due = scheduledFeeds().filter { feed in feed.schedule.nextFetch <= now }
+      _ = await queue.enqueue(backgroundRequests(due, now))
       if await queue.busy() {
         onBackgroundWork()
       }
     }
   }
 
-  /// Check the feeds whose schedule says they are due, through the same queue, and wait until
-  /// they are saved; for a background refresh.
+  /// Check the feeds whose schedule says they are due, and those that may go along with them (see
+  /// `wakeBatch`), through the same queue, and wait until they are saved; for a background refresh.
   public func refreshDue() async throws {
     let now = clock()
+    func batch(_ feeds: [Feed]) -> [Feed] {
+      wakeBatch(feeds.filter { feed in !isPlainHttp(feed.url) }, nowMs: now) { feed in
+        feed.schedule
+      }
+    }
     var due = state.loaded
     if !due {
-      due = try await store.loadFeeds().contains { feed in
-        feed.schedule.nextFetch <= now && !isPlainHttp(feed.url)
-      }
+      due = !batch(try await store.loadFeeds()).isEmpty
     }
     if due {
       try await load()
-      for (check, _) in await queue.enqueue(dueRequests(now)) {
+      let batch = batch(state.feeds)
+      for (check, _) in await queue.enqueue(backgroundRequests(batch, now)) {
         await check.stored.wait()
       }
     }
   }
 
-  /// Background checks of the feeds due at `now`; plain http feeds are never due.
-  private func dueRequests(_ now: Int64) -> [CheckRequest] {
-    state.feeds.filter { feed in feed.schedule.nextFetch <= now && !isPlainHttp(feed.url) }
-      .map { feed in
-        CheckRequest(
-          feedId: feed.id, probability: refreshProbability(feed.schedule, nowMs: now),
-          foreground: false, timeoutMs: fetchTimeoutMs)
-      }
+  /// The feeds on the schedule; plain http ones never are.
+  private func scheduledFeeds() -> [Feed] {
+    state.feeds.filter { feed in !isPlainHttp(feed.url) }
+  }
+
+  /// Whether to tell the person that the system holds back checks and articles were probably
+  /// missed: once per ``delayPending``, and never while the system does not hold the app back,
+  /// which `restricted` says.
+  public func takeDelayPrompt(restricted: Bool) -> Bool {
+    let pending = delayPending
+    if pending {
+      delayPending = false
+      preferences.delayPending = false
+    }
+    return pending && restricted
+  }
+
+  /// Background checks of `feeds`, those likeliest to have lost articles first.
+  private func backgroundRequests(_ feeds: [Feed], _ now: Int64) -> [CheckRequest] {
+    feeds.map { feed in
+      CheckRequest(
+        feedId: feed.id, probability: lossProbability(feed.schedule, nowMs: now),
+        foreground: false, timeoutMs: fetchTimeoutMs)
+    }
+  }
+
+  /// When to ask for the next background refresh, one being asked for at `setFor` if it is (see
+  /// `nextRefreshAt`); nil with no feeds.
+  public func nextRefresh(setFor: Int64? = nil) async throws -> Int64? {
+    try await load()
+    return nextRefreshAt(scheduledFeeds().map(\.schedule), nowMs: clock(), setFor: setFor)
+  }
+
+  /// Stop the checks no screen waits for, once what they found so far is saved.
+  public func stopBackgroundChecks() async {
+    await queue.stopBackground()
+    await awaitWrites()
   }
 
   /// Wait until every queued check, including those a refresh left to the background, is saved,
@@ -1766,6 +1810,7 @@ public final class ReaderModel {
 
   /// Fetch and judge one feed; nil when the fetch ran out of a time shorter than the full one.
   private func checkFeed(_ feed: Feed, timeoutMs: Int64) async -> FinishedCheck? {
+    let startedAt = clock()
     let outcome = await fetcher.fetch(
       feed.url, etag: feed.schedule.etag, lastModified: feed.schedule.lastModified,
       timeoutMs: timeoutMs)
@@ -1773,8 +1818,19 @@ public final class ReaderModel {
       return nil
     } else {
       let now = clock()
-      let result = await Self.offMain {
-        checkOutcome(feed.schedule, url: feed.url, outcome: outcome, now: now)
+      let unanswered = outcome.status == 0 && !outcome.insecure
+      // With no network, or suspended by the system partway, the site was not at fault, so the feed
+      // stays due rather than backing off.
+      let result: CheckResult
+      if unanswered && !online() {
+        offlineAt = now
+        result = CheckResult(schedule: feed.schedule, pulled: nil)
+      } else if unanswered && now - startedAt > timeoutMs + frozenMarginMs {
+        result = CheckResult(schedule: feed.schedule, pulled: nil)
+      } else {
+        result = await Self.offMain {
+          checkOutcome(feed.schedule, url: feed.url, outcome: outcome, now: now)
+        }
       }
       return FinishedCheck(feed: feed, result: result, checkedAt: now)
     }
@@ -1793,6 +1849,15 @@ public final class ReaderModel {
   }
 
   private func applyInTurn(_ batch: [FinishedCheck]) async {
+    let delayed = batch.contains { finished in
+      wasDelayed(
+        finished.feed.schedule, finished.result, checkedAt: finished.checkedAt,
+        offlineAt: offlineAt)
+    }
+    if delayed {
+      preferences.delayPending = true
+      delayPending = true
+    }
     let known = Set(state.entries.map(\.id))
     let pulled = await Self.offMain {
       batch.compactMap { finished in

@@ -12,6 +12,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
+import kotlin.math.min
 
 /** Time a fetch gets, in milliseconds, unless a refresh is waiting for it. */
 const val FETCH_TIMEOUT_MS = 20_000L
@@ -160,16 +161,56 @@ data class CheckResult(
     val schedule: FeedSchedule,
     /** The feed's contents, when they changed since the last check. */
     val pulled: ParsedFeed?,
+    /** Whether it overlaps the check before too little (see [OVERLAP_SHARE]), so articles may have been missed. */
+    val gap: Boolean = false,
 )
+
+/**
+ * Share of the items two checks in a row could both show, below which they
+ * overlap too little and the next check comes sooner.
+ */
+const val OVERLAP_SHARE = 0.5
+
+/**
+ * Longest wait, in milliseconds, after a changed check that overlaps the one
+ * before it too little: the shortest wait when nothing is left of it, half the
+ * time between the two when under [OVERLAP_SHARE] is; null for no limit.
+ * Compared with the shorter of the two lists, so a feed that only shows fewer
+ * items is left alone.
+ */
+private fun overlapLimit(schedule: FeedSchedule, parsed: ParsedFeed, now: Long): Long? {
+    val before = schedule.guids.toSet()
+    val shown = parsed.entries.mapTo(HashSet()) { entry -> entry.guid }
+    val comparable = min(before.size, shown.size)
+    val kept = shown.count { guid -> guid in before }
+    return if (comparable == 0 || kept >= comparable * OVERLAP_SHARE) {
+        null
+    } else if (kept == 0) {
+        MIN_INTERVAL_MS
+    } else {
+        max(MIN_INTERVAL_MS, (now - schedule.lastChecked) / 2)
+    }
+}
 
 /** Where the time since the last check starts; a first look starts now. */
 private fun lastCheckOr(schedule: FeedSchedule, now: Long): Long =
     if (schedule.lastChecked == 0L) now else schedule.lastChecked
 
+/**
+ * Whether a check found none of the last one's items, of more than one. How
+ * much was missed is then unknown, so what the feed was thought to do was wrong
+ * or is out of date.
+ */
+private fun lostTrack(schedule: FeedSchedule, parsed: ParsedFeed): Boolean {
+    val known = schedule.guids.toSet()
+    return known.size > 1 && parsed.entries.size > 1 && parsed.entries.none { entry -> entry.guid in known }
+}
+
+/** The feed's model after a changed check, begun again on a first look and when track was lost. */
 private fun learn(schedule: FeedSchedule, parsed: ParsedFeed, now: Long): FeedModel =
-    if (schedule.lastChecked == 0L) {
+    if (schedule.lastChecked == 0L || lostTrack(schedule, parsed)) {
         val published = parsed.entries.map { entry -> entry.published }
-        learnPattern(observeWindow(schedule.model, published), published)
+        learnPattern(observeWindow(PRIOR, published), published)
     } else {
         val known = schedule.guids.toSet()
         val added = parsed.entries.filter { entry -> entry.guid !in known }
@@ -203,18 +244,17 @@ private fun changed(schedule: FeedSchedule, outcome: FetchOutcome, parsed: Parse
     val details = feedDetails(parsed)
     val added = parsed.entries.count { entry -> entry.guid !in known }
     val news = schedule.hash.isEmpty() || details != schedule.details || added > 0
-    // Every item new means more may have been missed, so look again soon to measure the rate.
-    val saturated = known.isNotEmpty() && added > 0 && added == parsed.entries.size
     val scheduled = succeeded(schedule, now, learn(schedule, parsed, now), outcome.hint)
+    val limit = overlapLimit(schedule, parsed, now)
     val updated = scheduled.copy(
-        nextFetch = if (saturated) now + max(MIN_INTERVAL_MS, outcome.hint) else scheduled.nextFetch,
+        nextFetch = if (limit == null) scheduled.nextFetch else min(scheduled.nextFetch, now + max(limit, outcome.hint)),
         hash = hash,
         etag = outcome.etag,
         lastModified = outcome.lastModified,
         guids = parsed.entries.map { entry -> entry.guid },
         details = details,
     )
-    return CheckResult(updated, if (news) parsed else null)
+    return CheckResult(updated, if (news) parsed else null, gap = limit != null)
 }
 
 /**
@@ -256,6 +296,18 @@ fun checkOutcome(schedule: FeedSchedule, url: String, outcome: FetchOutcome, now
         }
         CheckResult(failed(schedule, now, problem, outcome.hint), null)
     }
+
+/** How late a check must run, in milliseconds, to show Android held it back: past [OVERDUE_MS] and an alarm's own lateness. */
+const val DELAYED_MS = OVERDUE_MS + ALARM_WINDOW_MS
+
+/**
+ * Whether a check of a feed on [schedule] came so late that articles were
+ * probably missed: more than [DELAYED_MS] after the feed was due, leaving a gap
+ * since the check before. One that fell due by [offlineAt], when the device was
+ * last seen without a network, does not count.
+ */
+fun wasDelayed(schedule: FeedSchedule, result: CheckResult, checkedAt: Long, offlineAt: Long): Boolean =
+    result.gap && schedule.nextFetch > offlineAt && checkedAt - schedule.nextFetch > DELAYED_MS
 
 /** Failures in a row before a feed shows as failing. */
 const val FAILURES_SHOWN = 2

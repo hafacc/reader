@@ -20,6 +20,20 @@ enum Route: Hashable {
   case terms
 }
 
+/// A short message, with a button when there is something to do about it.
+struct Notice: Equatable {
+  /// What it says.
+  let text: String
+  /// What its button does; nil for no button.
+  var action: NoticeAction?
+}
+
+/// What a notice's button does.
+enum NoticeAction {
+  /// Opens the app's page in Settings.
+  case openSettings
+}
+
 /// A sheet over the current screen.
 enum Sheet: String, Identifiable {
   /// The current view's settings.
@@ -53,7 +67,7 @@ final class AppModel {
   /// A web page open in Safari's view.
   var webPage: WebPage?
   /// A short message shown at the bottom for a moment.
-  private(set) var notice: String?
+  private(set) var notice: Notice?
   /// The loading screen.
   let loading: LoadingScreen
   /// The font for article titles and text on this device.
@@ -156,15 +170,36 @@ final class AppModel {
     model.letIn()
   }
 
-  /// Show `text` at the bottom for a few seconds.
-  func notify(_ text: String) {
-    notice = text
+  /// Show `text` at the bottom for a few seconds, longer with a button that does `action`.
+  func notify(_ text: String, action: NoticeAction? = nil) {
+    notice = Notice(text: text, action: action)
     noticeTask?.cancel()
     noticeTask = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(4))
+      try? await Task.sleep(for: .seconds(action == nil ? 4 : 10))
       if !Task.isCancelled {
         self?.notice = nil
       }
+    }
+  }
+
+  /// Do what the notice's button says and take the notice away.
+  func act(on action: NoticeAction) {
+    noticeTask?.cancel()
+    notice = nil
+    switch action {
+    case .openSettings:
+      if let settings = URL(string: UIApplication.openSettingsURLString) {
+        UIApplication.shared.open(settings)
+      }
+    }
+  }
+
+  /// Say that articles may be missed when a late check probably missed some while Background App
+  /// Refresh is off for the app; call it while the app is on screen.
+  func promptIfDelayed() {
+    let denied = UIApplication.shared.backgroundRefreshStatus == .denied
+    if model.takeDelayPrompt(restricted: denied) {
+      notify(Copy.checksDelayed, action: .openSettings)
     }
   }
 

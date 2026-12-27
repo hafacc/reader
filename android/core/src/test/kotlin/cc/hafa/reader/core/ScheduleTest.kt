@@ -167,14 +167,17 @@ class ScheduleTest {
         assertEquals(DAYS_PER_MONTH - 1, dayOfMonth(utc(2026, 1, 31)))
     }
 
+    // a model watched long enough for every habit to count
+    private val watched = PRIOR.copy(beta = 100.0)
+
     @Test
     fun `the factors learn daily, weekly and monthly habits and each average one`() {
         val daily = (0 until 60).map { index -> monday + index * day + 14 * hour }
         val weekly = (0 until 20).map { week -> monday + week * 7 * day + 3 * day }
         val monthly = (1..12).map { month -> utc(2025, month, 1, 6) }
-        val dailyFactors = patternFactors(learnPattern(PRIOR, daily).pattern)
-        val weeklyFactors = patternFactors(learnPattern(PRIOR, weekly).pattern)
-        val monthlyFactors = patternFactors(learnPattern(PRIOR, monthly).pattern)
+        val dailyFactors = patternFactors(learnPattern(watched, daily))
+        val weeklyFactors = patternFactors(learnPattern(watched, weekly))
+        val monthlyFactors = patternFactors(learnPattern(watched, monthly))
         assertTrue(dailyFactors.hourOfDay[14] > 20)
         assertTrue(dailyFactors.hourOfDay[3] < 0.05)
         assertTrue(dailyFactors.dayOfWeek.max() < 1.2)
@@ -191,7 +194,7 @@ class ScheduleTest {
     @Test
     fun `the day-of-month factor stays near flat with few posts`() {
         val weekly = (0 until 8).map { week -> monday - week * 7 * day + 9 * hour }
-        val factors = patternFactors(learnPattern(PRIOR, weekly).pattern)
+        val factors = patternFactors(learnPattern(watched, weekly))
         assertTrue(factors.dayOfMonth.min() > 0.75)
         assertTrue(factors.dayOfMonth.max() < 1.6)
     }

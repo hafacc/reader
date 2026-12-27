@@ -3,6 +3,9 @@ import type {
   ExtensionRequest,
   ExtensionResponse,
 } from "../../shared/src/protocol.ts";
+import { chooseInterval } from "../../shared/src/schedule.ts";
+
+const HOUR = 60 * 60 * 1000;
 
 type Listener = (
   request: ExtensionRequest,
@@ -12,6 +15,9 @@ type Listener = (
 
 const stored = new Map<string, unknown>();
 const listeners: Listener[] = [];
+/** Timers set, in order. */
+const alarms: chrome.alarms.AlarmCreateInfo[] = [];
+const wakes: ((alarm: { name: string }) => void)[] = [];
 
 function storedCopies(
   keys: string[] | Record<string, unknown>,
@@ -68,8 +74,16 @@ Object.assign(globalThis, {
     },
     alarms: {
       get: () => Promise.resolve({ name: "due" }),
-      create: () => Promise.resolve(),
-      onAlarm: { addListener: ignore },
+      create: (_name: string, info: chrome.alarms.AlarmCreateInfo) => {
+        alarms.push(info);
+        return Promise.resolve();
+      },
+      clear: () => Promise.resolve(true),
+      onAlarm: {
+        addListener: (listener: (alarm: { name: string }) => void) => {
+          wakes.push(listener);
+        },
+      },
     },
   },
 });
@@ -289,5 +303,71 @@ test("an address that does not answer at all is no answer", async () => {
     type: "fetched",
     status: 0,
     insecure: false,
+  });
+});
+
+test("a check without a network leaves the feed due", async () => {
+  respond = (): Promise<Response> =>
+    Promise.reject(new TypeError("Failed to fetch"));
+  let onLine = false;
+  Object.defineProperty(navigator, "onLine", {
+    configurable: true,
+    get: () => onLine,
+  });
+  await ask({
+    type: "track",
+    feeds: [{ id: "feed", url: FEED_URL, empty: true }],
+  });
+  await ask({ type: "checkDue" });
+  await settle();
+  expect(fetched).not.toEqual([]);
+  expect(stored.get("feed:feed")).toMatchObject({ nextFetch: 0, failures: 0 });
+  onLine = true;
+  await ask({ type: "checkDue" });
+  await settle();
+  expect(stored.get("feed:feed")).toMatchObject({ failures: 1 });
+});
+
+test("a wake takes along feeds nearly due and sets the timer for the next one", async () => {
+  respond = (): Promise<Response> =>
+    Promise.resolve(new Response(null, { status: 304 }));
+  const now = Date.now();
+  const model = { alpha: 40, beta: 20, capacity: 20 };
+  const lastChecked = now - chooseInterval(model, now) + HOUR / 2;
+  const known = {
+    etag: "",
+    lastModified: "",
+    model,
+    lastChecked,
+    hash: "",
+    guids: [],
+    failures: 0,
+    error: "",
+  };
+  const soon = lastChecked + chooseInterval(model, lastChecked);
+  stored.set("trackedIds", ["due", "soon", "asked"]);
+  for (const [id, nextFetch] of [
+    ["due", now - 1],
+    ["soon", soon],
+    ["asked", soon + HOUR / 4],
+  ] as const) {
+    stored.set(`feed:${id}`, {
+      ...known,
+      id,
+      url: `https://${id}.example/rss`,
+      nextFetch,
+    });
+  }
+  alarms.length = 0;
+  for (const wake of wakes) {
+    wake({ name: "due" });
+  }
+  await settle();
+  expect(new Set(fetched)).toEqual(
+    new Set(["https://due.example/rss", "https://soon.example/rss"]),
+  );
+  expect(alarms.at(-1)).toEqual({
+    when: soon + HOUR / 4,
+    periodInMinutes: 15,
   });
 });

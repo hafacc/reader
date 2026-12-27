@@ -3,6 +3,7 @@ package cc.hafa.reader.core
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.floor
@@ -196,7 +197,7 @@ private fun missProbabilityOver(model: FeedModel, days: Double, capacity: Int): 
 fun chooseInterval(model: FeedModel, nowMs: Long): Double {
     val known = if (model.capacity > 0) model.capacity else UNKNOWN_CAPACITY
     val usable = max(1, floor(min(known, MAX_CAPACITY) * BURST_MARGIN).toInt())
-    val factors = patternFactors(model.pattern)
+    val factors = patternFactors(model)
     fun isSafe(waitMs: Double): Boolean =
         missProbability(model, activityBetween(factors, nowMs.toDouble(), nowMs + waitMs), usable) <= MISS_PROBABILITY
     return if (!isSafe(MIN_INTERVAL_MS.toDouble())) {
@@ -220,11 +221,115 @@ fun chooseInterval(model: FeedModel, nowMs: Long): Double {
 
 /**
  * How late a feed's scheduled check may run before a refresh is suggested, in
- * milliseconds. The background checks (about every 15 minutes here, every 5 in
- * the browser extension) normally reach a due feed well within it, so only a
- * feed they missed, as when the phone slept, counts.
+ * milliseconds. The background timer aims to run by the time a feed is due
+ * (see [nextAlarmAt]), and an open screen checks due feeds every
+ * [DUE_CHECK_MS], so normally only a feed they missed counts.
  */
 const val OVERDUE_MS = 2 * MIN_INTERVAL_MS
+
+/** Latest an alarm may ring after its time, in milliseconds, since Android 12. */
+const val ALARM_WINDOW_MS = 60L * 60 * 1000
+
+/** Shortest wait before the next alarm, in milliseconds; Android allows about seven an hour while the phone sleeps. */
+const val MIN_ALARM_MS = 9L * 60 * 1000
+
+/** Wait, in milliseconds, before an alarm whose time has already passed. */
+const val SOON_MS = 60L * 1000
+
+// An alarm may ring late by this share of its wait, up to ALARM_WINDOW_MS.
+private const val ALARM_WINDOW_SHARE = 0.75
+
+/** How soon a feed must fall due, in milliseconds, for a wake to check it along with the due ones. */
+const val TAKE_ALONG_MS = 60L * 60 * 1000
+
+/** Share of its wait a feed must have gone before a wake checks it early. */
+const val TAKE_ALONG_SHARE = 0.5
+
+// How far, in milliseconds, a stored next check may be from the model's own wait and still be its choice.
+private const val OWN_WAIT_TOLERANCE_MS = 1000
+
+/**
+ * Whether a feed waits as long as its model asks, neither failing nor held to
+ * another wait such as the site's, so it may be checked early. The stored model
+ * is the one that chose the wait, so the choice can be worked out again.
+ */
+private fun waitsByModel(schedule: FeedSchedule): Boolean {
+    val wait = schedule.nextFetch - schedule.lastChecked
+    return schedule.failures == 0 &&
+        schedule.lastChecked > 0 &&
+        abs(wait - chooseInterval(schedule.model, schedule.lastChecked)) <= OWN_WAIT_TOLERANCE_MS
+}
+
+/**
+ * Whether a wake may check a feed before it is due: due within
+ * [TAKE_ALONG_MS], at least [TAKE_ALONG_SHARE] of its wait gone, and waiting
+ * as long as its model asks.
+ */
+private fun canTakeAlong(schedule: FeedSchedule, nowMs: Long): Boolean =
+    schedule.nextFetch <= nowMs + TAKE_ALONG_MS &&
+        nowMs - schedule.lastChecked >= (schedule.nextFetch - schedule.lastChecked) * TAKE_ALONG_SHARE &&
+        waitsByModel(schedule)
+
+/**
+ * The feeds one wake of the background timer checks, in the order given: every
+ * due feed and those that may go along with them, so feeds falling due close
+ * together take one wake.
+ */
+fun <Item> wakeBatch(feeds: List<Item>, nowMs: Long, scheduleOf: (Item) -> FeedSchedule): List<Item> =
+    feeds.filter { feed -> scheduleOf(feed).nextFetch <= nowMs || canTakeAlong(scheduleOf(feed), nowMs) }
+
+/**
+ * When to set Android's next alarm, in milliseconds since the epoch; null with
+ * no feeds. An alarm may ring late by three quarters of its wait, at most
+ * [ALARM_WINDOW_MS], so it is set early enough to ring by the time a feed is
+ * due, and [wakeBatch] then takes that feed early. A feed that may not be
+ * checked early gets its due time itself. A feed counts as due no sooner than
+ * [MIN_INTERVAL_MS] from now, and no alarm is sooner than [MIN_ALARM_MS].
+ *
+ * [setFor] is when the alarm is already set for, if it is: that time stays (see
+ * [restoredAlarmAt]) while it is sooner and a feed could be checked then, so
+ * setting the alarm again never moves it later for the same feeds.
+ */
+fun nextAlarmAt(schedules: List<FeedSchedule>, nowMs: Long, setFor: Long? = null): Long? {
+    val wanted = freshAlarmAt(schedules, nowMs)
+    val kept = restoredAlarmAt(setFor, nowMs)
+    return if (wanted != null && kept != null && kept < wanted && wakeBatch(schedules, kept) { schedule -> schedule }.isNotEmpty()) {
+        kept
+    } else {
+        wanted
+    }
+}
+
+/**
+ * When to set the alarm at start-up, before any feed is loaded: when it was
+ * [setFor], or [SOON_MS] from now if that has passed; null if it was not set.
+ */
+fun restoredAlarmAt(setFor: Long?, nowMs: Long): Long? = setFor?.let { time -> max(time, nowMs + SOON_MS) }
+
+private fun freshAlarmAt(schedules: List<FeedSchedule>, nowMs: Long): Long? =
+    schedules.minOfOrNull { schedule ->
+        val wait = max(schedule.nextFetch - nowMs, MIN_INTERVAL_MS)
+        val alarmWait = if (waitsByModel(schedule)) {
+            max(ceil(wait / (1 + ALARM_WINDOW_SHARE)).toLong(), wait - ALARM_WINDOW_MS)
+        } else {
+            wait
+        }
+        nowMs + max(alarmWait, MIN_ALARM_MS)
+    }
+
+/**
+ * Chance that a feed has lost items since its last check, having posted more
+ * than it can show; zero while it fails, so feeds that may not answer go last.
+ */
+fun lossProbability(schedule: FeedSchedule, nowMs: Long): Double =
+    if (schedule.failures > 0) {
+        0.0
+    } else if (schedule.lastChecked <= 0) {
+        1.0
+    } else {
+        val capacity = if (schedule.model.capacity > 0) schedule.model.capacity else UNKNOWN_CAPACITY
+        missProbability(schedule.model, expectedActivity(schedule.model, schedule.lastChecked, nowMs), capacity)
+    }
 
 /**
  * When the first of these feeds becomes overdue: the earliest next check plus
@@ -331,13 +436,27 @@ private fun normalized(values: List<Double>?, length: Int, smoothing: Double): L
     return smoothed.map { count -> count / mean }
 }
 
-/** The factors a pattern gives, each bin smoothed and each factor averaging one. */
-fun patternFactors(pattern: PostingPattern?): PatternFactors =
-    PatternFactors(
-        hourOfDay = normalized(pattern?.hourOfDay, HOURS_PER_DAY, PATTERN_SMOOTHING),
-        dayOfWeek = normalized(pattern?.dayOfWeek, DAYS_PER_WEEK, PATTERN_SMOOTHING),
-        dayOfMonth = normalized(pattern?.dayOfMonth, DAYS_PER_MONTH, DAY_OF_MONTH_SMOOTHING),
+// Days a feed must have been watched, as its model's faded count has them, before its hour, weekday and date habits
+// are used; until then each is flat, since a busy feed whose items all fall on one day would seem to post on no other.
+// Watching for 3, 14 and 62 days, two or three of each cycle, leaves a count of 3, 13 and 44; it settles near 87.
+private const val HOUR_HABIT_DAYS = 3.0
+private const val WEEKDAY_HABIT_DAYS = 13.0
+private const val DATE_HABIT_DAYS = 44.0
+
+/**
+ * The factors a model's pattern gives, each bin smoothed and each factor
+ * averaging one; a factor is flat until the feed was watched long enough to
+ * have learned it.
+ */
+fun patternFactors(model: FeedModel): PatternFactors {
+    val pattern = model.pattern
+    val watchedDays = model.beta - PRIOR.beta
+    return PatternFactors(
+        hourOfDay = normalized(pattern?.hourOfDay.takeIf { watchedDays >= HOUR_HABIT_DAYS }, HOURS_PER_DAY, PATTERN_SMOOTHING),
+        dayOfWeek = normalized(pattern?.dayOfWeek.takeIf { watchedDays >= WEEKDAY_HABIT_DAYS }, DAYS_PER_WEEK, PATTERN_SMOOTHING),
+        dayOfMonth = normalized(pattern?.dayOfMonth.takeIf { watchedDays >= DATE_HABIT_DAYS }, DAYS_PER_MONTH, DAY_OF_MONTH_SMOOTHING),
     )
+}
 
 private fun intensityAt(factors: PatternFactors, timeMs: Long): Double =
     factors.hourOfDay[hourOfDay(timeMs)] * factors.dayOfWeek[dayOfWeek(timeMs)] * factors.dayOfMonth[dayOfMonth(timeMs)]
@@ -362,7 +481,7 @@ private fun activityBetween(factors: PatternFactors, fromMs: Double, toMs: Doubl
  * gives elapsed days; a backward span gives zero.
  */
 fun expectedActivity(model: FeedModel, fromMs: Long, toMs: Long): Double =
-    activityBetween(patternFactors(model.pattern), fromMs.toDouble(), toMs.toDouble())
+    activityBetween(patternFactors(model), fromMs.toDouble(), toMs.toDouble())
 
 /**
  * Chance that a feed has posted at least once since it was last checked:

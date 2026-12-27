@@ -92,10 +92,6 @@ final class AppServices {
     let network = network
     #if os(iOS)
       let checks = backgroundChecks
-      checks.earliestCheck = {
-        let feeds = (try? await store.loadFeeds()) ?? []
-        return feeds.filter { feed in !isPlainHttp(feed.url) }.map(\.schedule.nextFetch).min()
-      }
       let onBackgroundWork: @MainActor () -> Void = { [weak checks] in
         checks?.finishInBackground()
       }

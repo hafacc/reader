@@ -22,6 +22,15 @@ const PATTERN_SMOOTHING = 0.1;
  */
 const DAY_OF_MONTH_SMOOTHING = 1;
 
+/**
+ * Days a feed must have been watched, as its model's faded count has them,
+ * before its hour, weekday and date habits are used; until then each is flat,
+ * since a busy feed whose items all fall on one day would seem to post on no
+ * other. Watching for 3, 14 and 62 days, two or three
+ * of each cycle, leaves a count of 3, 13 and 44; it settles near 87.
+ */
+const HABIT_DAYS = { hourOfDay: 3, dayOfWeek: 13, dayOfMonth: 44 };
+
 /** Longest span stepped hour by hour; beyond it each day counts as one. */
 const ACTIVITY_STEP_LIMIT_MS = 35 * DAY_MS;
 
@@ -235,7 +244,7 @@ export function chooseInterval(model: FeedModel, nowMs: number): number {
     1,
     Math.floor(Math.min(known, MAX_CAPACITY) * BURST_MARGIN),
   );
-  const factors = patternFactors(model.pattern);
+  const factors = patternFactors(model);
   function isSafe(waitMs: number): boolean {
     const activity = activityBetween(factors, nowMs, nowMs + waitMs);
     return missProbability(model, activity, usable) <= MISS_PROBABILITY;
@@ -345,15 +354,30 @@ function normalized(
   return smoothed.map((count) => count / mean);
 }
 
-/** The factors a pattern gives, each bin smoothed and each factor averaging one. */
-export function patternFactors(
-  pattern: PostingPattern | undefined,
-): PatternFactors {
+/**
+ * The factors a model's pattern gives, each bin smoothed and each factor
+ * averaging one; a factor is flat until the feed was watched for `HABIT_DAYS`.
+ */
+export function patternFactors(model: FeedModel): PatternFactors {
+  const watchedDays = model.beta - PRIOR.beta;
+  function learned(habit: keyof PostingPattern): number[] | undefined {
+    return watchedDays >= HABIT_DAYS[habit]
+      ? model.pattern?.[habit]
+      : undefined;
+  }
   return {
-    hourOfDay: normalized(pattern?.hourOfDay, HOURS_PER_DAY, PATTERN_SMOOTHING),
-    dayOfWeek: normalized(pattern?.dayOfWeek, DAYS_PER_WEEK, PATTERN_SMOOTHING),
+    hourOfDay: normalized(
+      learned("hourOfDay"),
+      HOURS_PER_DAY,
+      PATTERN_SMOOTHING,
+    ),
+    dayOfWeek: normalized(
+      learned("dayOfWeek"),
+      DAYS_PER_WEEK,
+      PATTERN_SMOOTHING,
+    ),
     dayOfMonth: normalized(
-      pattern?.dayOfMonth,
+      learned("dayOfMonth"),
       DAYS_PER_MONTH,
       DAY_OF_MONTH_SMOOTHING,
     ),
@@ -396,7 +420,7 @@ export function expectedActivity(
   fromMs: number,
   toMs: number,
 ): number {
-  return activityBetween(patternFactors(model.pattern), fromMs, toMs);
+  return activityBetween(patternFactors(model), fromMs, toMs);
 }
 
 /**
@@ -494,11 +518,65 @@ export function planRefresh<Feed extends PlannableFeed>(
 
 /**
  * How late a feed's scheduled check may run before a refresh is suggested, in
- * milliseconds. The background timers (every 5 minutes in the extension, about
- * every 15 on Android) normally reach a due feed well within it, so only a
- * feed they missed, as when the browser or phone slept, counts.
+ * milliseconds. The background timer aims at the next due feed, at most
+ * `MIN_INTERVAL_MS` after its last run (see `nextWakeAt`), so only a feed it
+ * missed, as when the browser or phone slept, counts.
  */
 export const OVERDUE_MS = 2 * MIN_INTERVAL_MS;
+
+/** How soon a feed must fall due, in milliseconds, for a wake to check it along with the due ones. */
+export const TAKE_ALONG_MS = 60 * 60 * 1000;
+
+/** Share of its wait a feed must have gone before a wake checks it early. */
+export const TAKE_ALONG_SHARE = 0.5;
+
+// How far, in milliseconds, a stored next check may be from the model's own wait and still be its choice.
+const OWN_WAIT_TOLERANCE_MS = 1000;
+
+/**
+ * Whether a wake may check a feed before it is due: due within `TAKE_ALONG_MS`,
+ * at least `TAKE_ALONG_SHARE` of its wait gone, not failing, and waiting as
+ * long as its model asks rather than as the site does. The stored model is the
+ * one that chose the wait, so the choice can be worked out again.
+ */
+function canTakeAlong(feed: PlannableFeed, nowMs: number): boolean {
+  const wait = feed.nextFetch - feed.lastChecked;
+  return (
+    feed.failures === 0 &&
+    feed.lastChecked > 0 &&
+    feed.nextFetch <= nowMs + TAKE_ALONG_MS &&
+    nowMs - feed.lastChecked >= wait * TAKE_ALONG_SHARE &&
+    Math.abs(wait - chooseInterval(feed.model, feed.lastChecked)) <=
+      OWN_WAIT_TOLERANCE_MS
+  );
+}
+
+/**
+ * The feeds one wake of the background timer checks, in the order given: every
+ * due feed and those that may go along with them, so feeds falling due close
+ * together take one wake.
+ */
+export function wakeBatch<Feed extends PlannableFeed>(
+  feeds: Feed[],
+  nowMs: number,
+): Feed[] {
+  return feeds.filter(
+    (feed) => feed.nextFetch <= nowMs || canTakeAlong(feed, nowMs),
+  );
+}
+
+/**
+ * When the background timer should next run: at the earliest next check, no
+ * sooner than `MIN_INTERVAL_MS` from now; undefined when there are none.
+ */
+export function nextWakeAt(
+  nextChecks: number[],
+  nowMs: number,
+): number | undefined {
+  return nextChecks.length === 0
+    ? undefined
+    : Math.max(Math.min(...nextChecks), nowMs + MIN_INTERVAL_MS);
+}
 
 /**
  * When the first of these feeds becomes overdue: the earliest next check plus

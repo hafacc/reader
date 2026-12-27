@@ -41,6 +41,10 @@
     <string name="reading_font_label">Reading font</string>
     <!-- The reading font is one choice for the whole app, though it sits in each view's settings. -->
     <string name="reading_font_hint">Applies to every view.</string>
+    <!-- Shown when a check Android held back probably missed articles; its button opens Reader's page in Android's settings. -->
+    <string name="checks_delayed">Android is delaying Reader\'s checks, so articles may be missed. Allowing unrestricted battery use fixes this.</string>
+    <string name="open_settings">Settings</string>
+    <string name="settings_open_failed">Could not open Android\'s settings.</string>
     <string name="font_literata" translatable="false">Literata</string>
     <string name="font_public_sans" translatable="false">Public Sans</string>
     <string name="rules_label">Words</string>

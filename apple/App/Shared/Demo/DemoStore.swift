@@ -98,5 +98,6 @@
     var unreadOnly = true
     var lastView = "all"
     var readingFont = ReadingFont.literata
+    var delayPending = false
   }
 #endif
