@@ -52,5 +52,7 @@ Run by hand from the Actions tab:
   Xcode Cloud archives and sends to TestFlight (`apple/README.md`).
 - `web-deploy` publishes `main` to GitHub Pages (Settings, Pages: source
   GitHub Actions, custom domain `reader.hafa.cc`).
+- `deploy-firebase` publishes `main`'s Firestore rules, indexes and expiry
+  policies (one-time setup in `firebase/README.md`).
 - `cut` runs `android-cut`, `ios-cut` and `web-deploy` together, each behind
   its own checkbox, for changes that reach more than one.
