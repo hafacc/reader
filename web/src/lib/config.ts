@@ -5,8 +5,19 @@
  * environment variables; change a value here.
  */
 
-/** The Chrome extension's id, fixed by the `key` in `extension/manifest.json`. */
-export const extensionId = "ehmpednijaggcbpmjldkdookepbjindc";
+/** The Chrome Web Store extension's id. */
+export const storeExtensionId = "ehmpednijaggcbpmjldkdookepbjindc";
+
+/** The id of the unpacked development build, fixed by the `key` in `extension/manifest.dev.json`. */
+export const devExtensionId = "cgpafkjcjgfopjjjooccdcfkepmlpmjo";
+
+/** Picks the development build's id on the dev server, which only it answers, and the store's otherwise. */
+export function extensionIdFor(isDevServer: boolean): string {
+  return isDevServer ? devExtensionId : storeExtensionId;
+}
+
+/** The id of the extension the app talks to. */
+export const extensionId: string = extensionIdFor(import.meta.env.DEV);
 
 /** Support's email address. */
 export const supportEmail = "support@reader.hafa.cc";
@@ -21,8 +32,7 @@ export const feedbackUrl = "https://github.com/hafacc/reader/issues";
 export const sourceUrl = "https://github.com/hafacc/reader";
 
 /** The extension's Chrome Web Store listing page. */
-export const chromeWebStoreUrl =
-  "https://chromewebstore.google.com/detail/ehmpednijaggcbpmjldkdookepbjindc";
+export const chromeWebStoreUrl = `https://chromewebstore.google.com/detail/${storeExtensionId}`;
 
 /** The Google Group whose members can test every hafa Android app. */
 export const betaGroupUrl = "https://groups.google.com/g/hafa-beta";

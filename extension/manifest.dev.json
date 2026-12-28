@@ -1,0 +1,7 @@
+{
+  "name": "Reader (dev)",
+  "externally_connectable": {
+    "matches": ["http://localhost/*", "https://reader.hafa.cc/*"]
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuciD7VMqpenJWUuU7GJeTBdEKkCslbhey/o6bq/LvFeHYpepxeHSKqJfK603KtRZYH8e2fPO3Xp2dtuKIklLyZNul1nQcQ6hLXMato2OICJksaOPG/XzN7gZKZTE3SWcTwHYu6gTAn30Fs4VkZE2XnOPT3/T0646eFPSwQp9jhXkEMyEoWLStrqSNMpRQRTGtJgbvhywUBxv9zJYYOGVp+EvrvRf8ouBvCcZekXrZkA7FGRd3whX1JEv6SKbepl0BYPM6pruwOPzPbqUhgADqITPVezAzHLczNOL8JYIUujSaAIuCWFpNFtprZvoTdqp46wXJgr14bnoGjyqd4+gcQIDAQAB"
+}

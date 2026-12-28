@@ -12,8 +12,8 @@
   },
   "type": "module",
   "scripts": {
-    "export": "rm -rf dist && bun build src/background.ts --outdir dist --target browser --format esm --minify && cp manifest.json dist/manifest.json && cp -r icons dist/icons",
-    "pack": "rm -rf store reader-extension.zip && bun build src/background.ts --outdir store --target browser --format esm --minify && cp manifest.json store/manifest.json && cp -r icons store/icons && bun scripts/store-manifest.ts store && (cd store && zip -r -X ../reader-extension.zip .) && rm -rf store",
+    "export": "rm -rf dist && bun build src/background.ts --outdir dist --target browser --format esm --minify && jq -s '.[0] * .[1]' manifest.json manifest.dev.json > dist/manifest.json && cp -r icons dist/icons",
+    "pack": "rm -rf store reader-extension.zip && bun build src/background.ts --outdir store --target browser --format esm --minify && cp manifest.json store/manifest.json && cp -r icons store/icons && (cd store && zip -r -X ../reader-extension.zip .) && rm -rf store",
     "test": "bun test",
     "lint": "tsc -p . && biome check --error-on-warnings",
     "fmt": "biome check --write",

@@ -51,6 +51,7 @@ algorithm are in `PLAN.md`; read it before changing behavior.
 
 - `~/.gitignore` is `*`. Outside a repository Tailwind reads it and generates
   no utilities; if the built CSS lacks `.flex`, look there first.
-- The extension's id comes from the `key` in `extension/manifest.json`, the
-  Chrome Web Store listing's public key, so an unpacked build gets the store's
-  id; `bun pack` leaves it out of the upload (`extension/README.md`).
+- An unpacked extension build is "Reader (dev)", with its own id from the `key`
+  in `extension/manifest.dev.json`, so it installs beside the store's; `bun dev`
+  talks only to the dev id, a built site only to the store's
+  (`extension/README.md`).

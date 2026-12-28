@@ -13,7 +13,11 @@ bun test
 bun export   # static site in build/
 ```
 
-Public settings (the extension's id, the Firebase web config) are committed in
+`bun dev` talks to the unpacked "Reader (dev)" build of the extension
+(`bun export` in `../extension`), a built site to the Web Store's, which
+answers only reader.hafa.cc; so `bun preview` finds no extension.
+
+Public settings (the extension's ids, the Firebase web config) are committed in
 `src/lib/config.ts`; there are no environment variables. The privacy policy and
 terms are plain pages in `src/routes/(policy)/`, built without script; the
 delete account page there (`/delete`) is the one with script.
