@@ -836,17 +836,41 @@ describe("reading ahead", () => {
     });
   }
 
-  test("signed in, the next article's body is read once, in the way the reader moves", async () => {
+  test("signed in, the bodies on both sides are read once each, however the reader turns", async () => {
     const { reader, fetched } = aheadReader(true);
     await reader.open("b");
     await idle();
-    expect(fetched).toEqual(["hb", "hc"]);
-    expect(await reader.step(-1)).toBe(true);
-    await idle();
     expect(fetched).toEqual(["hb", "hc", "ha"]);
-    expect(await reader.step(1)).toBe(true);
-    await idle();
+    for (const delta of [-1, 1, 1, -1]) {
+      // biome-ignore lint/performance/noAwaitInLoops: each step follows the last
+      expect(await reader.step(delta)).toBe(true);
+      await idle();
+    }
     expect(fetched).toEqual(["hb", "hc", "ha"]);
+  });
+
+  test("going back and forth never leaves an article seen before without its body", async () => {
+    const { reader } = aheadReader(true);
+    await reader.open("a");
+    await idle();
+    for (const [next, seen] of [
+      ["b", ["a", "b"]],
+      ["c", ["a", "b", "c"]],
+      ["b", ["a", "b", "c"]],
+      ["a", ["a", "b", "c"]],
+    ] as const) {
+      const opening = reader.open(next);
+      // before anything more is read
+      expect(reader.body).toContain(`h${next}`);
+      for (const id of seen) {
+        expect(id === next ? reader.body : reader.aheadBodies[id]).toContain(
+          `h${id}`,
+        );
+      }
+      // biome-ignore lint/performance/noAwaitInLoops: each article is opened after the last
+      await opening;
+      await idle();
+    }
   });
 
   test("signed out, nothing is read ahead", async () => {
@@ -861,7 +885,9 @@ describe("reading ahead", () => {
     await reader.open("b");
     await reader.open("c");
     await idle();
-    expect(fetched).toEqual(["hb", "hc"]);
+    expect(
+      fetched.toSorted((left, right) => left.localeCompare(right)),
+    ).toEqual(["ha", "hb", "hc"]);
     expect(reader.body).toContain("hc");
   });
 });

@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { aheadPictures, neighborsOf } from "./prefetch.ts";
+import {
+  aheadPictures,
+  neighborsOf,
+  PictureFetcher,
+  withinReach,
+} from "./prefetch.ts";
 import { sanitize } from "./sanitize.ts";
 
 const BASE = "https://blog.example/posts/hello/";
@@ -65,32 +70,37 @@ describe("aheadPictures", () => {
   });
 });
 
-describe("neighborsOf", () => {
-  const rows = [{ id: "a" }, { id: "b" }, { id: "c" }];
+describe("neighbors", () => {
+  const rows = [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }];
 
-  test("the row ahead is the next one when moving down, the previous when moving up", () => {
-    expect(neighborsOf(rows, "b", 1)).toEqual({
-      ahead: { id: "c" },
-      behind: { id: "a" },
-    });
-    expect(neighborsOf(rows, "b", -1)).toEqual({
-      ahead: { id: "a" },
-      behind: { id: "c" },
-    });
+  test("are the rows on both sides, the next one first", () => {
+    expect(neighborsOf(rows, "b")).toEqual([{ id: "c" }, { id: "a" }]);
+    expect(neighborsOf(rows, "d")).toEqual([{ id: "c" }]);
+    expect(neighborsOf(rows, "gone")).toEqual([]);
   });
 
-  test("nothing lies past either end, or around a row the list no longer holds", () => {
-    expect(neighborsOf(rows, "c", 1)).toEqual({
-      ahead: undefined,
-      behind: { id: "b" },
-    });
-    expect(neighborsOf(rows, "a", -1)).toEqual({
-      ahead: undefined,
-      behind: { id: "b" },
-    });
-    expect(neighborsOf(rows, "gone", 1)).toEqual({
-      ahead: undefined,
-      behind: undefined,
-    });
+  test("two rows away is still within reach", () => {
+    expect(withinReach(rows, "a")).toEqual(new Set(["a", "b", "c"]));
+    expect(withinReach(rows, "d")).toEqual(new Set(["b", "c", "d"]));
+    expect(withinReach(rows, "gone")).toBeUndefined();
+  });
+});
+
+describe("PictureFetcher", () => {
+  test("keeps the pictures still wanted and stops the others", () => {
+    const fetcher = new PictureFetcher();
+    const one = { src: "https://a.example/1.png", srcset: "" };
+    const two = { src: "https://a.example/2.png", srcset: "" };
+    const three = { src: "https://a.example/3.png", srcset: "" };
+    fetcher.want([one, two]);
+    const [first, second] = [...fetcher["loading"].values()];
+    fetcher.want([two, three]);
+    const [kept, added] = [...fetcher["loading"].values()];
+    expect(kept).toBe(second);
+    expect(second?.getAttribute("src")).toBe(two.src);
+    expect(first?.hasAttribute("src")).toBe(false);
+    expect(added?.getAttribute("src")).toBe(three.src);
+    fetcher.clear();
+    expect(kept?.hasAttribute("src")).toBe(false);
   });
 });

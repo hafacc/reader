@@ -1,3 +1,4 @@
+import ReaderCore
 import SafariServices
 import SwiftUI
 import WebKit
@@ -36,12 +37,16 @@ private let pageBaseURL = URL(string: "\(readerAssetScheme):///")
 
 /// Web views for app-made pages, made ahead and reused. Each new web view waits seconds for WebKit
 /// to start a process for it, so the pool keeps spare ones with a page loaded, and pages that go
-/// off screen hand theirs back.
+/// off screen hand theirs back. The last few handed back keep their page, so an article turned back
+/// to is there at once.
 @MainActor
 enum WebViewPool {
   // How many loaded web views wait: an opened article builds its page and the two beside it.
   private static let spareCount = 3
   private static var spares: [WKWebView] = []
+  // How many web views keep the page they showed: the articles within reach of the open one.
+  private static let keptCount = keepDistance * 2
+  private static var kept: [(html: String, webView: WKWebView)] = []
 
   private static let configuration: WKWebViewConfiguration = {
     let configuration = WKWebViewConfiguration()
@@ -65,21 +70,31 @@ enum WebViewPool {
     }
   }
 
-  /// A web view to show a page in; a spare is made to replace it.
-  static func take() -> WKWebView {
-    warm()
-    let webView = spares.removeFirst()
-    Task { warm() }
-    return webView
+  /// A web view to show the page `html` in, and whether it already does: the one that last showed
+  /// it, else a spare, made up for afterward.
+  static func take(for html: String) -> (webView: WKWebView, loaded: Bool) {
+    if let index = kept.firstIndex(where: { page in page.html == html }) {
+      return (kept.remove(at: index).webView, true)
+    } else {
+      warm()
+      let webView = spares.removeFirst()
+      Task { warm() }
+      return (webView, false)
+    }
   }
 
-  /// Keeps `webView`, no longer shown, for another page.
-  static func giveBack(_ webView: WKWebView) {
+  /// Keeps `webView`, no longer shown, with its page `html`; the one kept longest is emptied for
+  /// another page.
+  static func giveBack(_ webView: WKWebView, showing html: String) {
     webView.navigationDelegate = nil
-    webView.loadHTMLString("", baseURL: pageBaseURL)
     webView.scrollView.contentOffset = .zero
-    if spares.count < spareCount {
-      spares.append(webView)
+    kept.append((html, webView))
+    if kept.count > keptCount {
+      let oldest = kept.removeFirst().webView
+      if spares.count < spareCount {
+        oldest.loadHTMLString("", baseURL: pageBaseURL)
+        spares.append(oldest)
+      }
     }
   }
 }
@@ -97,8 +112,9 @@ struct HTMLView: UIViewRepresentable {
   }
 
   func makeUIView(context: Context) -> WKWebView {
-    let webView = WebViewPool.take()
+    let (webView, loaded) = WebViewPool.take(for: html)
     webView.navigationDelegate = context.coordinator
+    context.coordinator.shown = loaded ? html : ""
     return webView
   }
 
@@ -111,7 +127,7 @@ struct HTMLView: UIViewRepresentable {
   }
 
   static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-    WebViewPool.giveBack(webView)
+    WebViewPool.giveBack(webView, showing: coordinator.shown)
   }
 
   /// Keeps what the view shows and sends followed links out.

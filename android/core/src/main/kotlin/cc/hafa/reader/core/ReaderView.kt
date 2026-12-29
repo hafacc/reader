@@ -35,10 +35,10 @@ data class ReaderState(
     val body: String = "",
     /** Id of the article [body] belongs to; empty while it loads. */
     val bodyId: String = "",
-    /** Sanitized bodies of the open article's neighbors, ready before they are opened, by entry id. */
+    /** Sanitized bodies of articles near the open one, by entry id: its neighbors, ready before they are opened, and ones already shown. */
     val aheadBodies: Map<String, String> = emptyMap(),
-    /** Pictures of the open article's neighbors to fetch ahead; empty while saving data. */
-    val aheadPictures: List<String> = emptyList(),
+    /** First pictures of those articles to fetch ahead, by entry id; empty while saving data. */
+    val aheadPictures: Map<String, List<String>> = emptyMap(),
     /** Whether stored data has been read. */
     val loaded: Boolean = false,
     /** Refreshes under way. */

@@ -92,20 +92,21 @@ fun aheadPictures(imageUrl: String, body: String, limit: Int = PICTURES_PER_ARTI
 
 private fun isSecure(address: String): Boolean = address.startsWith("https://", ignoreCase = true)
 
-/** The articles on either side of an open one. */
-data class Neighbors(
-    /** The next article in the way the reader is moving; null at the end. */
-    val ahead: Entry?,
-    /** The article on the other side; null at the end. */
-    val behind: Entry?,
-)
+/** How many rows from the open article one that is ready is kept, so turning back and forth never prepares it again. */
+const val KEEP_DISTANCE = 2
 
-/** The rows on either side of [openId]; [heading] is 1 when moving down the list, -1 when moving up. */
-fun neighborsOf(rows: List<Entry>, openId: String, heading: Int): Neighbors {
+/** The rows on either side of [openId], the next one first; none when the list no longer holds it. */
+fun neighborsOf(rows: List<Entry>, openId: String): List<Entry> {
+    val index = rows.indexOfFirst { row -> row.id == openId }
+    return if (index == -1) emptyList() else listOfNotNull(rows.getOrNull(index + 1), rows.getOrNull(index - 1))
+}
+
+/** The ids of the rows at most [KEEP_DISTANCE] from [openId], itself included; null when the list no longer holds it. */
+fun withinReach(rows: List<Entry>, openId: String): Set<String>? {
     val index = rows.indexOfFirst { row -> row.id == openId }
     return if (index == -1) {
-        Neighbors(null, null)
+        null
     } else {
-        Neighbors(rows.getOrNull(index + heading), rows.getOrNull(index - heading))
+        rows.subList(maxOf(0, index - KEEP_DISTANCE), minOf(rows.size, index + KEEP_DISTANCE + 1)).mapTo(HashSet()) { row -> row.id }
     }
 }

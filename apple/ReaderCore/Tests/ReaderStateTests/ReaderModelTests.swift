@@ -10,6 +10,31 @@ private final class Flag {
   var on = false
 }
 
+/// An account whose bodies arrive only when ``answer()`` says so.
+@MainActor
+private final class DownloadingSink: SyncSink {
+  /// The hashes asked for.
+  var asked: [String] = []
+  private var waiting: [CheckedContinuation<Void, Never>] = []
+
+  /// Let everything asked for so far arrive.
+  func answer() {
+    let arrived = waiting
+    waiting = []
+    for continuation in arrived { continuation.resume() }
+  }
+
+  func queue(_ change: LocalChange) {}
+
+  func fetchBody(hash: String) async -> String {
+    asked.append(hash)
+    await withCheckedContinuation { continuation in waiting.append(continuation) }
+    return "<p>\(hash)</p>"
+  }
+
+  func restoreBody(hash: String, text: String) {}
+}
+
 // One at a time: the reader's work off the main actor settles by real waits, which tests running
 // alongside would slow.
 @MainActor
@@ -268,7 +293,7 @@ struct ReaderModelTests {
     try await add(model, "https://a.example/feed", "one", "two")
     let first = try #require(model.view().visible.first { entry in entry.title == "one" })
     model.open(first.id)
-    await runCurrent()
+    await runUntil { !model.state.body.isEmpty }
     #expect(model.view().current?.read == false)
     #expect(model.state.body.contains("About one"), "\(model.state.body)")
     model.close()
@@ -608,18 +633,82 @@ struct ReaderModelTests {
     try await addPictured(model)
     model.setUnreadOnly(false)
     let middle = model.view().visible[1]
-    model.open(middle.id, heading: 1)
-    await runCurrent()
-    let neighbors = neighborsOf(model.view().visible, middle.id, 1)
-    let ahead = try #require(neighbors.ahead)
-    let behind = try #require(neighbors.behind)
+    model.open(middle.id)
+    await runUntil { model.state.aheadPictures.count == 2 }
+    let neighbors = neighborsOf(model.view().visible, middle.id)
+    try #require(neighbors.count == 2)
+    let ahead = neighbors[0]
+    let behind = neighbors[1]
     #expect([ahead.title, behind.title] == ["day 6", "day 8"])
     #expect(Set(model.state.aheadBodies.keys) == [ahead.id, behind.id])
     #expect(model.state.aheadBodies[ahead.id]?.contains("Day 6") == true)
-    #expect(model.state.aheadPictures == ["https://p.example/6.png", "https://p.example/8.png"])
+    #expect(
+      model.state.aheadPictures == [
+        ahead.id: ["https://p.example/6.png"], behind.id: ["https://p.example/8.png"],
+      ])
     model.close()
     #expect(model.state.aheadBodies.isEmpty)
     #expect(model.state.aheadPictures.isEmpty)
+  }
+
+  @Test("going back and forth never leaves an article seen before without its body")
+  func seenBodiesStayReady() async throws {
+    let model = model()
+    try await addPictured(model)
+    model.setUnreadOnly(false)
+    let ids = model.view().visible.map(\.id)
+    func ready(_ id: String) -> Bool {
+      let state = model.state
+      return (state.bodyId == id ? state.body : state.aheadBodies[id])?.contains("Day") == true
+    }
+    model.open(ids[0])
+    await runUntil { ready(ids[0]) && ready(ids[1]) }
+    for (next, seen) in [(1, 0...1), (2, 0...2), (1, 0...2), (0, 0...2)] {
+      model.open(ids[next])
+      // before anything more is read
+      #expect(model.state.bodyId == ids[next])
+      #expect(seen.allSatisfy { row in ready(ids[row]) })
+      let near = max(0, next - 1)...min(ids.count - 1, next + 1)
+      await runUntil { near.allSatisfy { row in ready(ids[row]) } }
+      #expect(seen.allSatisfy { row in ready(ids[row]) })
+    }
+  }
+
+  @Test("bodies on both sides are downloaded once each, however the reader turns")
+  func bodiesDownloadedOnce() async throws {
+    let model = model()
+    try await add(model, "https://a.example/feed", "one")
+    let feed = try #require(model.state.feeds.first)
+    model.select(.all)
+    let sink = DownloadingSink()
+    model.sync = sink
+    let shared = (1...5).map { day in
+      var shared = article("\(day)", feed.id, time.now - Int64(day))
+      shared.bodyHash = "hash\(day)"
+      return shared
+    }
+    try await model.syncHost.apply(RemoteChange(entries: shared))
+    model.open("2")
+    await runUntil { sink.asked.count == 1 }
+    #expect(sink.asked == ["hash2"])
+    sink.answer()
+    await runUntil { sink.asked.count == 3 }
+    #expect(sink.asked.sorted() == ["hash1", "hash2", "hash3"])
+    // turning before they arrive neither stops nor repeats them
+    model.open("3")
+    await runCurrent()
+    #expect(sink.asked.sorted() == ["hash1", "hash2", "hash3"])
+    for id in ["3", "2", "1", "2", "3", "4"] {
+      model.open(id)
+      await runCurrent()
+      sink.answer()
+      await runCurrent()
+    }
+    await runUntil {
+      sink.answer()
+      return sink.asked.count == 5
+    }
+    #expect(sink.asked.sorted() == ["hash1", "hash2", "hash3", "hash4", "hash5"])
   }
 
   @Test("no pictures are fetched ahead while saving data")
@@ -628,7 +717,7 @@ struct ReaderModelTests {
     try await addPictured(model)
     saving.on = true
     model.open(model.view().visible[0].id)
-    await runCurrent()
+    await runUntil { !model.state.aheadBodies.isEmpty }
     #expect(model.state.aheadBodies.count == 1)
     #expect(model.state.aheadPictures.isEmpty)
   }
@@ -681,7 +770,7 @@ struct ReaderModelTests {
     fetcher.answers["https://a.example/blog/feed"] = FetchOutcome(status: 200, text: text)
     try await model.addFeed("https://a.example/blog/feed")
     model.open(model.view().visible[0].id)
-    await runCurrent()
+    await runUntil { !model.state.body.isEmpty }
     #expect(model.state.body.contains("https://a.example/pic.png"), "\(model.state.body)")
   }
 
@@ -908,7 +997,7 @@ struct ReaderModelTests {
       try await onlineModel.openChecks()
       finished = true
     }
-    await runCurrent()
+    await runUntil { finished }
     #expect(finished, "ended before its limit")
     await waits.advance(by: openingWaitMs)
     try await opening.value
@@ -920,7 +1009,7 @@ struct ReaderModelTests {
       try await offlineModel.openChecks()
       finished = true
     }
-    await runCurrent()
+    await runUntil { finished }
     #expect(finished, "ended at once")
     await waits.advance(by: openingWaitMs)
     try await offline.value

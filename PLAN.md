@@ -294,10 +294,12 @@ from a device.
    for the first time also uploads its own feeds, settings and entries that the
    account lacks (each entry looked up by id first) and merges the rest by last
    write wins. Bodies are downloaded only when they are not on the device: for an
-   article when it is opened, and for the next article in the way the reader
-   is moving, so stepping on shows its pictures at once (at most one extra read
-   per open, none when the browser asks to save data or Android's Data Saver
-   is on). The hash is
+   article when it is opened, and for the articles on both sides of it, so
+   stepping either way shows the page at once (none of these when the browser
+   asks to save data or Android's Data Saver is on). A body is kept once
+   downloaded and one download serves everyone waiting for it, so none is read
+   twice: at most two extra reads when an article is opened from the list, and
+   one for each step after. The hash is
    checked before a body is kept.
 5. Local database: IndexedDB on web, SQLite on Android and iOS. Request
    persistent storage on web. Safari clears unused site data, so a cleared device
@@ -617,7 +619,10 @@ and says nothing. Web with the extension closed gets nothing until a device open
   article open, the app fetches ahead up to four pictures of each article on
   either side (the lead picture, then the body's first, as the sanitizer keeps
   them), unless the browser asks to save data or Android's Data Saver is on; the
-  web fetches them without a referrer and at low priority. The lead picture is
+  web fetches them without a referrer and at low priority. What is ready, the article
+  just left included, is kept until it is more than two rows from the open one,
+  and a picture still wanted is never fetched again, so swiping back and forth
+  never shows a blank page or a page that changes size. The lead picture is
   the feed's own (Media RSS image contents and image enclosures before
   thumbnails, then those in Media RSS groups; JSON Feed's `image`), given up
   for a later one only when both widths are known and the later is wider, the
@@ -630,6 +635,11 @@ and says nothing. Web with the extension closed gets nothing until a device open
   to choose from; Android, which cannot, loads the largest candidate among the
   image's `srcset` and its `<picture>`'s sources that have no `media` and a
   type every Android version shows.
+- **One open article:** the reader's state alone says which article is open. The pager on
+  the phone apps opens another only when the person's own swipe ends on it, and
+  otherwise goes, by article and not by position, to the one that is open, once what it draws
+  has caught up with the state (`PageTurns` in both cores). The web shows whatever
+  is open and has nothing to follow.
 - **Star and share:** the article's button is "Star", a status that fills when set.
   Share uses the device's share sheet where the browser has one, and otherwise
   copies the link.

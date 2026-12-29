@@ -13,8 +13,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -247,6 +250,8 @@ class ReaderModel(
     // Loads the open article's body, then its neighbors'; replaced on each open and close.
     @Volatile
     private var openJob: Job? = null
+    // Bodies being downloaded from the account, by entry id.
+    private val bodyDownloads = ConcurrentHashMap<String, Deferred<String>>()
     // Guards syncSink and earlyChanges, and keeps changes in the order they were made.
     private val syncLock = Any()
 
@@ -602,16 +607,21 @@ class ReaderModel(
      * left; the new one is marked only when it is left in turn, so an article
      * that fails to show is never counted as read.
      *
-     * Once its body shows, its neighbors' bodies and first pictures are made
-     * ready: [heading] is 1 when moving down the list and -1 when moving up.
-     * The body of the one ahead is downloaded from the account when this device
-     * lacks it and data is not being saved; the one behind uses only a stored body.
+     * Once its body shows, the bodies and first pictures of the entries on
+     * both sides are made ready, downloaded from the account when this device
+     * lacks them and data is not being saved. What is ready, the entry just
+     * left included, is kept while it is at most [KEEP_DISTANCE] away, so
+     * going back shows it at once.
      */
-    fun open(id: String, heading: Int = 1) {
+    fun open(id: String) {
         val before = state.value
         val previousId = if (before.currentId == id) "" else before.currentId
         openJob?.cancel()
-        update { current -> current.copy(currentId = id, body = "", bodyId = "", aheadPictures = emptyList()) }
+        update { current ->
+            val kept = if (current.bodyId.isEmpty()) current.aheadBodies else current.aheadBodies + (current.bodyId to current.body)
+            val ready = kept[id]
+            current.copy(currentId = id, body = ready ?: "", bodyId = if (ready == null) "" else id, aheadBodies = kept)
+        }
         if (previousId.isNotEmpty()) {
             leave(previousId)
         }
@@ -625,7 +635,7 @@ class ReaderModel(
                 }
                 val body = shownBody(entry, html)
                 update { current -> if (current.currentId == id) current.copy(body = body, bodyId = id) else current }
-                prepareNeighbors(id, heading)
+                prepareNeighbors(id)
             }
         }
     }
@@ -635,7 +645,7 @@ class ReaderModel(
         val previousId = state.value.currentId
         openJob?.cancel()
         update { current ->
-            current.copy(currentId = "", body = "", bodyId = "", aheadBodies = emptyMap(), aheadPictures = emptyList())
+            current.copy(currentId = "", body = "", bodyId = "", aheadBodies = emptyMap(), aheadPictures = emptyMap())
         }
         if (previousId.isNotEmpty()) {
             leave(previousId)
@@ -653,11 +663,27 @@ class ReaderModel(
             logger.log(Level.WARNING, "reading a body failed", failure)
             ""
         }
-        val shared = if (download && html.isEmpty() && entry.bodyHash.isNotEmpty()) sync?.fetchBody(entry.bodyHash) ?: "" else ""
-        if (shared.isNotEmpty()) {
-            persist { store.putBody(entry.id, shared) }
+        return if (download && html.isEmpty() && entry.bodyHash.isNotEmpty()) downloadedBody(entry) else html
+    }
+
+    /** The body the account shares under an entry's hash, stored; one download serves everyone asking, and goes on when they leave. */
+    private suspend fun downloadedBody(entry: Entry): String {
+        val download = bodyDownloads.computeIfAbsent(entry.id) {
+            // Lazy, so it cannot end, and take itself out, before it is in.
+            scope.async(start = CoroutineStart.LAZY) {
+                try {
+                    val shared = sync?.fetchBody(entry.bodyHash) ?: ""
+                    if (shared.isNotEmpty()) {
+                        persist { store.putBody(entry.id, shared) }
+                        awaitWrites()
+                    }
+                    shared
+                } finally {
+                    bodyDownloads.remove(entry.id)
+                }
+            }
         }
-        return html.ifEmpty { shared }
+        return download.await()
     }
 
     /** An entry's body as the article shows it: sanitized, or its summary when it has none. */
@@ -668,28 +694,46 @@ class ReaderModel(
         }
     }
 
-    /** Ready the bodies and first pictures of the entries on either side of the open one. */
-    private suspend fun prepareNeighbors(id: String, heading: Int) {
-        val (ahead, behind) = neighborsOf(view().visible, id, heading)
-        val saving = savingData()
-        val bodies = mutableMapOf<String, String>()
-        val pictures = mutableListOf<String>()
-        for ((entry, download) in listOf(ahead to !saving, behind to false)) {
-            if (entry != null) {
-                val html = bodyOf(entry, download)
-                val shown = shownBody(entry, html)
-                // A summary that a downloaded body will replace is not shown ahead, so the page does not change under the reader.
-                if (html.isNotEmpty() || entry.bodyHash.isEmpty()) {
-                    bodies[entry.id] = shown
+    /** Drop what is ready but out of reach of the open entry, and ready the entries on either side of it. */
+    private suspend fun prepareNeighbors(id: String) {
+        val rows = view().visible
+        val reach = withinReach(rows, id)
+        if (reach != null) {
+            update { current ->
+                if (current.currentId == id) {
+                    current.copy(
+                        aheadBodies = current.aheadBodies.filterKeys { key -> key in reach },
+                        aheadPictures = current.aheadPictures.filterKeys { key -> key in reach },
+                    )
+                } else {
+                    current
                 }
-                pictures.addAll(withContext(workDispatcher) { aheadPictures(entry.imageUrl, shown) })
             }
         }
-        update { current ->
-            if (current.currentId == id) {
-                current.copy(aheadBodies = bodies, aheadPictures = if (saving) emptyList() else pictures)
-            } else {
-                current
+        coroutineScope {
+            neighborsOf(rows, id).forEach { neighbor -> launch { prepareNeighbor(id, neighbor) } }
+        }
+    }
+
+    /** Ready one neighbor of the open entry [openId]: its body and, unless data is being saved, its first pictures. */
+    private suspend fun prepareNeighbor(openId: String, entry: Entry) {
+        val saving = savingData()
+        val before = state.value
+        if (entry.id !in before.aheadBodies || !(saving || entry.id in before.aheadPictures)) {
+            val html = bodyOf(entry, download = !saving)
+            val shown = shownBody(entry, html)
+            val pictures = if (saving) null else withContext(workDispatcher) { aheadPictures(entry.imageUrl, shown) }
+            // A summary shows ahead only when no body will replace it, so the page does not change under the reader.
+            val ready = html.isNotEmpty() || entry.bodyHash.isEmpty() || !saving
+            update { current ->
+                if (current.currentId == openId) {
+                    current.copy(
+                        aheadBodies = if (ready) current.aheadBodies + (entry.id to shown) else current.aheadBodies,
+                        aheadPictures = if (pictures == null) current.aheadPictures else current.aheadPictures + (entry.id to pictures),
+                    )
+                } else {
+                    current
+                }
             }
         }
     }
@@ -1498,7 +1542,7 @@ class ReaderModel(
                 body = "",
                 bodyId = "",
                 aheadBodies = emptyMap(),
-                aheadPictures = emptyList(),
+                aheadPictures = emptyMap(),
                 frozenRank = emptyMap(),
                 heldEntries = null,
                 heldFeeds = null,

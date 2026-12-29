@@ -3,6 +3,7 @@ package cc.hafa.reader.ui
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.util.LruCache
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -76,8 +79,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -98,17 +103,18 @@ import androidx.compose.ui.unit.sp
 import cc.hafa.reader.R
 import cc.hafa.reader.core.ArticleFilters
 import cc.hafa.reader.core.Entry
+import cc.hafa.reader.core.KEEP_DISTANCE
+import cc.hafa.reader.core.PageMove
+import cc.hafa.reader.core.PageTurns
 import cc.hafa.reader.core.ViewSettings
 import cc.hafa.reader.core.decodeHtmlEntities
 import cc.hafa.reader.core.sectionState
 import cc.hafa.reader.core.showsLeadImage
 import cc.hafa.reader.core.topicState
-import coil3.SingletonImageLoader
-import coil3.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
@@ -156,27 +162,33 @@ fun articleDate(published: Long, zone: ZoneId = ZoneId.systemDefault(), locale: 
 fun ArticleScreen(snapshot: Snapshot, viewModel: ReaderViewModel, leaving: Boolean, onClose: (Offset) -> Unit) {
     val (state, view) = snapshot
     val close by rememberUpdatedState(onClose)
-    val entry = view.current
+    val upToDate = viewModel.isUpToDate(snapshot)
+    // The screen can open while the snapshot still holds the article before, or none; it is blank until its own arrives.
+    var arrived by remember { mutableStateOf(false) }
+    if (upToDate || leaving) {
+        arrived = true
+    }
+    val entry = view.current.takeIf { arrived }
     val colors = ReaderTheme.colors
-    // The screen can open before the list knows its article, so only an article that was shown and then went (removed by sync) leaves it.
+    // Only an article that was shown and then went (removed by sync) closes the screen.
     var shown by remember { mutableStateOf(false) }
     if (entry != null) {
         shown = true
     }
-    LaunchedEffect(entry == null && shown && !leaving) {
-        if (entry == null && shown && !leaving) {
+    val gone = entry == null && shown && upToDate && !leaving
+    LaunchedEffect(gone) {
+        if (gone) {
             close(Offset.Zero)
         }
     }
     val context = LocalContext.current
-    LaunchedEffect(state.aheadPictures) {
-        val loader = SingletonImageLoader.get(context)
-        val requests = state.aheadPictures.map { address -> loader.enqueue(ImageRequest.Builder(context).data(address).build()) }
-        try {
-            awaitCancellation()
-        } finally {
-            requests.forEach { request -> request.dispose() }
-        }
+    val ahead = remember(context) { AheadPictures(context) }
+    DisposableEffect(ahead) { onDispose { ahead.clear() } }
+    val pictureWidth = with(LocalDensity.current) {
+        minOf(LocalWindowInfo.current.containerSize.width - (ARTICLE_MARGIN * 2).roundToPx(), ARTICLE_WIDTH.roundToPx())
+    }
+    LaunchedEffect(ahead, state.aheadPictures, pictureWidth) {
+        ahead.want(state.aheadPictures.values.flatten().toSet(), pictureWidth)
     }
     val scrollBehavior = BottomAppBarDefaults.exitAlwaysScrollBehavior()
     val pull = rememberEdgeDrag(Orientation.Vertical, fromEdgeOnly = true) { towards -> close(towards) }
@@ -213,7 +225,7 @@ fun ArticleScreen(snapshot: Snapshot, viewModel: ReaderViewModel, leaving: Boole
                     // An article the list no longer holds, such as one a filter just hid, stays open on its own.
                     ArticlePage(entry, snapshot, viewModel, padding, scrollBehavior, pageModifier)
                 } else {
-                    ArticlePager(rows, index, snapshot, viewModel, padding, scrollBehavior, sideways, pageModifier)
+                    ArticlePager(rows, index, snapshot, viewModel, leaving, padding, scrollBehavior, sideways, pageModifier)
                 }
                 val release = stringResource(R.string.release_to_close)
                 PullIndicator(pull, padding, release)
@@ -294,8 +306,9 @@ private fun FilterSheet(filters: ArticleFilters, settings: Map<String, ViewSetti
 }
 
 /**
- * The list's articles side by side, on the one at [index]; settling on another
- * opens it. Dragging on past the first or last article is [sideways], which
+ * The list's articles side by side, opening on the one at [index] and following
+ * the reader from there; the person's swipe settling on another opens it, as
+ * [PageTurns] decides, and nothing does while [leaving]. Dragging on past the first or last article is [sideways], which
  * moves it and far enough closes it, as stepping past either end does. The bottom bar comes back whenever the page changes, so an article
  * too short to scroll never leaves it hidden.
  */
@@ -306,6 +319,7 @@ private fun ArticlePager(
     index: Int,
     snapshot: Snapshot,
     viewModel: ReaderViewModel,
+    leaving: Boolean,
     padding: PaddingValues,
     scrollBehavior: BottomAppBarScrollBehavior,
     sideways: EdgeDrag,
@@ -313,25 +327,24 @@ private fun ArticlePager(
 ) {
     val pagerState = rememberPagerState(initialPage = index) { rows.size }
     val savesData = remember(viewModel) { viewModel.model.savesData() }
-    val latestRows by rememberUpdatedState(rows)
+    val drawn by rememberUpdatedState(DrawnPages(rows.map { row -> row.id }, snapshot.state.currentId, leaving))
+    val turns = remember(pagerState) { PageTurns() }
+    // The one place where the pager and the reader move each other.
     LaunchedEffect(pagerState) {
-        var previous = pagerState.settledPage
-        snapshotFlow { pagerState.settledPage }.collect { page ->
-            val settled = latestRows.getOrNull(page)
-            if (settled != null && settled.id != viewModel.model.state.value.currentId) {
-                viewModel.openEntry(settled.id, heading = if (page < previous) -1 else 1)
+        snapshotFlow { Triple(pagerState.isScrollInProgress, pagerState.shownKey(), drawn) }.collect { (scrolling, shown, pages) ->
+            val open = if (pages.leaving) "" else viewModel.openId
+            if (shown != null) {
+                when (val move = turns.next(scrolling, shown, pages.ids, pages.openId, open)) {
+                    PageMove.Stay -> Unit
+                    is PageMove.Open -> viewModel.openEntry(move.id)
+                    // On its own, so a finger that stops it does not end the following too.
+                    is PageMove.Show -> launch { pagerState.scrollToPage(move.index) }.join()
+                }
             }
-            previous = page
         }
     }
     LaunchedEffect(pagerState, scrollBehavior) {
         snapshotFlow { pagerState.currentPage }.drop(1).collectLatest { scrollBehavior.showBar() }
-    }
-    // The list can change under the open article (sync, a refresh); keep showing that article.
-    LaunchedEffect(index) {
-        if (!pagerState.isScrollInProgress && pagerState.currentPage != index) {
-            pagerState.scrollToPage(index)
-        }
     }
     HorizontalPager(
         state = pagerState,
@@ -356,6 +369,25 @@ private fun ArticlePager(
         }
     }
 }
+
+/** What the pager draws: its articles' [ids], the open one's [openId] and whether it is [leaving]. */
+private data class DrawnPages(val ids: List<String>, val openId: String, val leaving: Boolean)
+
+/** The id of the article on the current page; null before the first layout. */
+private fun PagerState.shownKey(): String? =
+    layoutInfo.visiblePagesInfo.firstOrNull { page -> page.index == currentPage }?.key as? String
+
+/** What an article's page is made from: its sanitized [body] and lead picture. */
+private data class ArticleSource(val body: String, val imageUrl: String)
+
+/** An article ready to draw: its [blocks], and whether its lead picture shows above them. */
+private class ArticleParts(val blocks: List<HtmlBlock>, val showsLead: Boolean)
+
+// The articles within reach of the open one, on both sides.
+private val splitArticles = LruCache<ArticleSource, ArticleParts>(KEEP_DISTANCE * 2 + 1)
+
+private fun splitArticle(source: ArticleSource): ArticleParts =
+    ArticleParts(htmlBlocks(source.body), showsLeadImage(source.imageUrl, source.body)).also { parts -> splitArticles.put(source, parts) }
 
 /**
  * One article's details, actions and body; the body shows once it is the open
@@ -392,18 +424,13 @@ private fun ArticlePage(
         }
     }
     val colors = ReaderTheme.colors
-    // Null until the body is split, so the lead image does not appear and then jump away.
-    val split by produceState<Pair<List<HtmlBlock>, Boolean>?>(null, shownBody, entry.imageUrl) {
-        value = if (shownBody != null) {
-            withContext(Dispatchers.Default) {
-                htmlBlocks(shownBody) to showsLeadImage(entry.imageUrl, shownBody)
-            }
-        } else {
-            null
-        }
+    // Null until the body is split, so the lead image does not appear and then jump away; one split before shows at once.
+    val source = shownBody?.let { body -> ArticleSource(body, entry.imageUrl) }
+    val parts by produceState(source?.let(splitArticles::get), source) {
+        value = source?.let { wanted -> splitArticles[wanted] ?: withContext(Dispatchers.Default) { splitArticle(wanted) } }
     }
-    val blocks = split?.first ?: emptyList()
-    val showImage = split?.second == true
+    val blocks = parts?.blocks ?: emptyList()
+    val showImage = parts?.showsLead == true
     val layoutDirection = LocalLayoutDirection.current
     BoxWithConstraints(modifier) {
         // Wide screens keep lines to a readable length, centered, with the whole width still scrolling.

@@ -27,17 +27,19 @@ struct AheadPicturesTest {
       ])
   }
 
-  @Test("neighbors follow the way the reader is moving")
-  func neighborsFollowTheReader() {
-    let rows = ["a", "b", "c"].map { id in
+  @Test("neighbors are the rows on both sides, and those two away stay within reach")
+  func neighborsOnBothSides() {
+    let rows = ["a", "b", "c", "d"].map { id in
       Entry(
         id: id, feedId: "f", guid: id, title: id, url: "", published: 0, dated: false,
         author: "", imageUrl: "", excerpt: "", summary: "", categories: [], read: false,
         starred: false, addedAt: 0)
     }
-    #expect(neighborsOf(rows, "b", 1) == Neighbors(ahead: rows[2], behind: rows[0]))
-    #expect(neighborsOf(rows, "b", -1) == Neighbors(ahead: rows[0], behind: rows[2]))
-    #expect(neighborsOf(rows, "c", 1) == Neighbors(ahead: nil, behind: rows[1]))
-    #expect(neighborsOf(rows, "missing", 1) == Neighbors(ahead: nil, behind: nil))
+    #expect(neighborsOf(rows, "b") == [rows[2], rows[0]])
+    #expect(neighborsOf(rows, "d") == [rows[2]])
+    #expect(neighborsOf(rows, "missing") == [])
+    #expect(withinReach(rows, "a") == ["a", "b", "c"])
+    #expect(withinReach(rows, "d") == ["b", "c", "d"])
+    #expect(withinReach(rows, "missing") == nil)
   }
 }
