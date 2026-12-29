@@ -105,6 +105,9 @@ class Session(
 
     // Whether the pass applying a retention to the account's entries is running.
     private val restamping = AtomicBoolean(false)
+    // Whether the choice of retention here is the one the server has; a pass runs only then.
+    @Volatile
+    private var retentionConfirmed = false
     private val uploading = AtomicBoolean(false)
     private val listening = AtomicBoolean(false)
     // Failed tries in a row at uploading the entries found here, which sets the wait before the next.
@@ -174,7 +177,7 @@ class Session(
         }
     }
 
-    /** Listen for account changes, read the account's entries once and carry on any retention pass; once per session. */
+    /** Listen for account changes, among them the retention, which carries on any pass applying it, and read the account's entries once; once per session. */
     fun startListening() {
         startUploads()
         if (listening.compareAndSet(false, true)) {
@@ -190,22 +193,24 @@ class Session(
                     fail(failure)
                 }
             }
-            resumeRestamp()
         }
     }
 
     /**
      * Choose how long the account keeps entries: saved to the account for every
-     * device, then applied to the entries already there by a pass this device runs.
+     * device, then applied to the entries already there by a pass this device
+     * runs once the server has the choice.
      */
     fun setRetention(retention: RetentionDays) {
         val days = retentionDays(retention)
         if (days != state.account.retentionDays && !stopped) {
-            updateState { current ->
-                current.copy(account = current.account.copy(retentionDays = days, updatedAt = clock()), restamp = Restamp(days, ""))
+            synchronized(stateLock) {
+                // stamped with the choice before, so should this device stop, another sees the pass is still due
+                val account = AccountDocument(days, clock(), stampedDays = state.account.retentionDays)
+                updateState { current -> current.copy(account = account, restamp = dueRestamp(null, account)) }
+                retentionConfirmed = false
             }
             writeAccount()
-            resumeRestamp()
             onStatus()
         }
     }
@@ -223,52 +228,35 @@ class Session(
         }
     }
 
-    /** Take up the account's retention when it changed elsewhere, or send this device's newer one. */
+    /**
+     * Take up the account's retention when it changed elsewhere, or send this
+     * device's newer one; once the server has the choice held here, carry on
+     * the pass due under it.
+     */
     private fun onAccount(copy: AccountCopy?) {
         if (copy != null) {
             val remote = copy.document
-            if (accountWinner(state.account, remote) == AccountWinner.Local) {
-                writeAccount()
-            } else if (remote != null) {
-                // the same choice may carry a newer record of what was stamped
-                updateState { current -> current.copy(account = remote) }
-                onStatus()
+            val mine = accountWinner(state.account, remote) == AccountWinner.Local
+            synchronized(stateLock) {
+                updateState { current ->
+                    // the same choice may carry a newer record of what was stamped
+                    val account = if (mine || remote == null) current.account else remote
+                    current.copy(account = account, restamp = dueRestamp(current.restamp, account))
+                }
+                retentionConfirmed = copy.fromServer && !mine
             }
-            restampIfBehind()
-        }
-    }
-
-    /**
-     * Start a pass when the account's entries were last stamped with another
-     * retention than its own, as when the device that chose it stopped before
-     * finishing; a pass already under way here goes on instead.
-     */
-    private fun restampIfBehind() {
-        val account = state.account
-        if (state.restamp == null && needsRestamp(account)) {
-            updateState { current -> current.copy(restamp = Restamp(account.retentionDays, "")) }
+            if (mine) {
+                writeAccount()
+            }
+            onStatus()
             resumeRestamp()
         }
     }
 
-    /** Record in the account that its entries now all carry a retention, so no device runs the pass again. */
-    private fun markStamped(days: Int) {
-        if (state.account.retentionDays == days) {
-            updateState { current -> current.copy(account = current.account.copy(stampedDays = days)) }
-            scope.launch {
-                try {
-                    commit(listOf(DocumentWrite.AccountStamped(days)))
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    fail(failure)
-                }
-            }
-        }
-    }
+    private val restampReady: Boolean get() = retentionConfirmed && state.restamp != null && !stopped
 
     private fun resumeRestamp() {
-        if (state.restamp != null && !stopped && restamping.compareAndSet(false, true)) {
+        if (restampReady && restamping.compareAndSet(false, true)) {
             onStatus()
             scope.launch {
                 try {
@@ -281,45 +269,44 @@ class Session(
                     restamping.set(false)
                     onStatus()
                 }
+                // confirmed again just as the pass was ending
+                resumeRestamp()
             }
         }
     }
 
     /**
-     * Set the expiry of each of the account's entries to the retention chosen
-     * here, a page at a time in id order, carrying on from where the pass
-     * stopped. Each entry is read once; only those that change are written.
+     * Set the expiry of each of the account's entries to its retention, a page
+     * at a time in id order, carrying on from where the pass stopped. Each
+     * entry is read once; only those that change are written, and only while
+     * the account's choice is still the pass's.
      */
     private suspend fun restampAll() {
-        var pass = state.restamp
-        while (pass != null && !stopped) {
-            val rows = store.readExpiryPage(pass.after, BATCH_LIMIT)
-            val retention = retentionFromDays(pass.retentionDays)
-            val changes = rows.mapNotNull { row ->
-                row.document?.let { document -> restampedExpiry(document, row.expireAt, retention) }?.let { change -> row.id to change }
-            }
-            if (changes.isNotEmpty()) {
-                store.setExpiries(changes)
-            }
-            val done = pass
-            val last = rows.lastOrNull()
-            val finished = last == null || rows.size < BATCH_LIMIT
-            var current = false
-            updateState { saved ->
-                // a newer choice made meanwhile starts its own pass over
-                current = saved.restamp == done
-                if (!current) {
-                    saved
-                } else if (finished) {
-                    saved.copy(restamp = null)
-                } else {
-                    saved.copy(restamp = done.copy(after = last.id))
+        while (restampReady) {
+            val (account, pass) = synchronized(stateLock) { state.account to state.restamp }
+            if (pass != null) {
+                val rows = store.readExpiryPage(pass.after, BATCH_LIMIT)
+                val retention = retentionFromDays(pass.retentionDays)
+                val changes = rows.mapNotNull { row ->
+                    row.document?.let { document -> restampedExpiry(document, row.expireAt, retention) }?.let { change -> row.id to change }
+                }
+                val last = rows.lastOrNull()
+                val finished = last == null || rows.size < BATCH_LIMIT
+                val stamped = store.setExpiries(account, changes, finished)
+                synchronized(stateLock) {
+                    // another choice heard meanwhile has started its own pass
+                    if (state.restamp == pass) {
+                        if (!stamped) {
+                            // the server's choice is on its way here, and starts the pass again
+                            retentionConfirmed = false
+                        } else if (finished) {
+                            updateState { saved -> saved.copy(restamp = null, account = saved.account.copy(stampedDays = pass.retentionDays)) }
+                        } else {
+                            updateState { saved -> saved.copy(restamp = pass.copy(after = last.id)) }
+                        }
+                    }
                 }
             }
-            if (current && finished) {
-                markStamped(done.retentionDays)
-            }
-            pass = state.restamp
         }
     }
 

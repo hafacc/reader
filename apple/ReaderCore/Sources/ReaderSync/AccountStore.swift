@@ -77,20 +77,19 @@ public enum DocumentWrite: Sendable, Equatable {
 
   /// The account's own settings at `users/{uid}/settings/account`.
   case account(AccountDocument)
-
-  /// Only the record of what the account's entries were stamped with, merged into its settings
-  /// document: the retention, in days, they now all carry; 0 for forever.
-  case accountStamped(stampedDays: Int)
 }
 
 /// The account settings a settings listing found.
 public struct AccountCopy: Sendable, Equatable {
   /// The parsed document; nil when the account has none (or none readable).
   public var document: AccountDocument?
+  /// Whether the server said so, rather than this device's saved copy.
+  public var fromServer: Bool
 
   /// A copy holding `document`.
-  public init(document: AccountDocument?) {
+  public init(document: AccountDocument?, fromServer: Bool = true) {
     self.document = document
+    self.fromServer = fromServer
   }
 }
 
@@ -185,9 +184,14 @@ public protocol AccountStore {
   /// server.
   func readExpiryPage(after: String, limit: Int) async throws -> [ExpiryRow]
 
-  /// Change only the `expireAt` of these entries, in one batch of at most `batchLimit`, leaving
-  /// `syncedAt` alone.
-  func setExpiries(_ changes: [(id: String, change: ExpiryChange)]) async throws
+  /// Change only the `expireAt` of these entries, at most ``batchLimit``, leaving `syncedAt` alone,
+  /// and once `finished` record that the account's entries all carry the retention of `choice`.
+  ///
+  /// All in one transaction, which writes nothing and gives false when the account's choice on the
+  /// server is another by then.
+  func setExpiries(
+    choice: AccountDocument, _ changes: [(id: String, change: ExpiryChange)], finished: Bool
+  ) async throws -> Bool
 
   /// Write documents in one batch, at most `batchLimit`; throws `RefusedWriteError` when the rules
   /// or the data refuse it.

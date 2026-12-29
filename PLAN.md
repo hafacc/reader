@@ -159,10 +159,18 @@ from a device.
   cleared), writing only the entries that change and only that field, so other
   devices download nothing again. It shows as syncing, and a reload carries on
   from the last page done; signing out keeps the unfinished pass, which goes on
-  at the next sign-in. When the pass ends it writes `stampedDays` (a merge of
-  that field alone). Any device that sees the account's `retentionDays` differ
-  from its `stampedDays`, and has no pass of its own under way, runs the pass,
-  so one stopped midway, or on a device that never came back, still finishes.
+  at the next sign-in. A pass belongs to one choice (`retentionDays` and
+  `updatedAt`): it runs only once the server has said that is the account's, so
+  not at start-up before the settings arrive, and each page is written in a
+  transaction that writes nothing when the account's choice is another by then
+  (one read a page). A device that finds a pass of an older choice drops it and
+  goes over the entries again with the current one, since pages it wrote may
+  carry the wrong expiry. The last page's transaction also writes `stampedDays`,
+  and a new choice sets it to the choice before. Any device that sees the
+  account's `retentionDays` differ from its `stampedDays` runs the pass, so one
+  stopped midway, or on a device that never came back, still finishes. The rules
+  refuse a pass's write of any `expireAt` but the one the current choice gives,
+  which stops older apps that still carry on with an old choice.
 - **Forever:** storage grows about 62 MB per user per year at 100 new items a
   day. 1,000 users cost about $9 a month after one year and $47 after five;
   10,000 users cost $93 and $465. Bodies carry no `expireAt`.

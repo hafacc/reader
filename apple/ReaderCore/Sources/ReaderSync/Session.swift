@@ -103,6 +103,8 @@ public final class Session {
   private var writeFailed = false
   // Whether the pass applying a retention to the account's entries is running.
   private var restamping = false
+  /// Whether the choice of retention here is the one the server has; a pass runs only then.
+  private var retentionConfirmed = false
   private var uploading = false
   private var listening = false
   // Failed tries in a row at uploading the entries found here, which sets the wait before the next.
@@ -211,23 +213,24 @@ public final class Session {
           self.fail(error)
         }
       }
-      resumeRestamp()
     }
   }
 
   /// Choose how long the account keeps entries: saved to the account for every device, then
-  /// applied to the entries already there by a pass this device runs.
+  /// applied to the entries already there by a pass this device runs once the server has the choice.
   public func setRetention(_ retention: RetentionDays) {
     let days = retentionDays(retention)
     if days != state.account.retentionDays && !stopped {
-      let now = clock.now()
+      // stamped with the choice before, so should this device stop, another sees the pass is still
+      // due
+      let account = AccountDocument(
+        retentionDays: days, updatedAt: clock.now(), stampedDays: state.account.retentionDays)
       updateState { current in
-        current.account.retentionDays = days
-        current.account.updatedAt = now
-        current.restamp = Restamp(retentionDays: days, after: "")
+        current.account = account
+        current.restamp = dueRestamp(nil, under: account)
       }
+      retentionConfirmed = false
       writeAccount()
-      resumeRestamp()
       onStatus()
     }
   }
@@ -244,52 +247,33 @@ public final class Session {
     }
   }
 
-  /// Take up the account's retention when it changed elsewhere, or send this device's newer one.
+  /// Take up the account's retention when it changed elsewhere, or send this device's newer one;
+  /// once the server has the choice held here, carry on the pass due under it.
   private func onAccount(_ copy: AccountCopy?) {
     if let copy {
-      let remote = copy.document
-      if accountWinner(state.account, remote) == .local {
-        writeAccount()
-      } else if let remote {
-        // the same choice may carry a newer record of what was stamped
-        updateState { current in current.account = remote }
-        onStatus()
-      }
-      restampIfBehind()
-    }
-  }
-
-  /// Start a pass when the account's entries were last stamped with another retention than its
-  /// own, as when the device that chose it stopped before finishing; a pass already under way here
-  /// goes on instead.
-  private func restampIfBehind() {
-    let account = state.account
-    if state.restamp == nil && needsRestamp(account) {
+      let mine = accountWinner(state.account, copy.document) == .local
       updateState { current in
-        current.restamp = Restamp(retentionDays: account.retentionDays, after: "")
+        if let remote = copy.document, !mine {
+          // the same choice may carry a newer record of what was stamped
+          current.account = remote
+        }
+        current.restamp = dueRestamp(current.restamp, under: current.account)
       }
+      retentionConfirmed = copy.fromServer && !mine
+      if mine {
+        writeAccount()
+      }
+      onStatus()
       resumeRestamp()
     }
   }
 
-  /// Record in the account that its entries now all carry a retention, so no device runs the pass
-  /// again.
-  private func markStamped(_ days: Int) {
-    if state.account.retentionDays == days {
-      updateState { current in current.account.stampedDays = days }
-      tasks.launch {
-        do {
-          try await self.commit([.accountStamped(stampedDays: days)])
-        } catch is CancellationError {
-        } catch {
-          self.fail(error)
-        }
-      }
-    }
+  private var restampReady: Bool {
+    retentionConfirmed && state.restamp != nil && !stopped
   }
 
   private func resumeRestamp() {
-    if state.restamp != nil && !stopped && !restamping {
+    if restampReady && !restamping {
       restamping = true
       onStatus()
       tasks.launch {
@@ -305,15 +289,16 @@ public final class Session {
     }
   }
 
-  /// Set the expiry of each of the account's entries to the retention chosen here, a page at a
-  /// time in id order, carrying on from where the pass stopped.
+  /// Set the expiry of each of the account's entries to its retention, a page at a time in id
+  /// order, carrying on from where the pass stopped.
   ///
-  /// Each entry is read once; only those that change are written.
+  /// Each entry is read once; only those that change are written, and only while the account's
+  /// choice is still the pass's.
   private func restampAll() async throws {
-    var pass = state.restamp
-    while let done = pass, !stopped {
-      let rows = try await store.readExpiryPage(after: done.after, limit: batchLimit)
-      let retention = retentionFromDays(done.retentionDays)
+    while restampReady, let pass = state.restamp {
+      let account = state.account
+      let rows = try await store.readExpiryPage(after: pass.after, limit: batchLimit)
+      let retention = retentionFromDays(pass.retentionDays)
       let changes = rows.compactMap { row -> (id: String, change: ExpiryChange)? in
         row.document
           .flatMap { document in
@@ -321,27 +306,23 @@ public final class Session {
           }
           .map { change in (row.id, change) }
       }
-      if !changes.isEmpty {
-        try await store.setExpiries(changes)
-      }
       let last = rows.last
       let finished = last == nil || rows.count < batchLimit
-      var current = false
-      updateState { saved in
-        // a newer choice made meanwhile starts its own pass over
-        current = saved.restamp == done
-        if current {
-          if let last, !finished {
-            saved.restamp = Restamp(retentionDays: done.retentionDays, after: last.id)
-          } else {
+      let stamped = try await store.setExpiries(choice: account, changes, finished: finished)
+      // another choice heard meanwhile has started its own pass
+      if state.restamp == pass {
+        if !stamped {
+          // the server's choice is on its way here, and starts the pass again
+          retentionConfirmed = false
+        } else if let last, !finished {
+          updateState { saved in saved.restamp?.after = last.id }
+        } else {
+          updateState { saved in
             saved.restamp = nil
+            saved.account.stampedDays = pass.retentionDays
           }
         }
       }
-      if current && finished {
-        markStamped(done.retentionDays)
-      }
-      pass = state.restamp
     }
   }
 

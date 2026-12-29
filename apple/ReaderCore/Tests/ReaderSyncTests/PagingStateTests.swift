@@ -63,7 +63,7 @@ struct PagingStateTests {
       page: PageCursor(published: 3, id: "x"),
       pending: ["a"],
       account: AccountDocument(retentionDays: 90, updatedAt: 7, stampedDays: 30),
-      restamp: Restamp(retentionDays: 90, after: "e")
+      restamp: Restamp(retentionDays: 90, chosenAt: 7, after: "e")
     )
     #expect(parseState(state.toText()) == state)
   }

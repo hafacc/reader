@@ -43,9 +43,27 @@ fun forgetProgress(preferences: SyncPreferences, uid: String) {
 data class Restamp(
     /** The retention being applied, in days; 0 for forever. */
     val retentionDays: Int,
+    /** When that retention was chosen, which tells it from the same one chosen again later; 0 in a pass saved before this was kept. */
+    val chosenAt: Long,
     /** Id of the last entry done; empty before the first page. */
     val after: String,
 )
+
+/**
+ * The pass due under an account's choice: [pass], the one under way, if that
+ * choice is its own, one from the start in place of another choice's, whose
+ * pages may carry the wrong expiry, or when the entries were last stamped with
+ * another retention, as when the device that chose it stopped before
+ * finishing; null when none is.
+ */
+fun dueRestamp(pass: Restamp?, account: AccountDocument): Restamp? =
+    if (pass != null && pass.retentionDays == account.retentionDays && pass.chosenAt == account.updatedAt) {
+        pass
+    } else if (pass != null || needsRestamp(account)) {
+        Restamp(account.retentionDays, account.updatedAt, after = "")
+    } else {
+        null
+    }
 
 /** Storage key of an account's sync state. */
 fun stateKey(uid: String): String = "h-reader:sync:$uid"
@@ -75,6 +93,7 @@ fun SyncState.toText(): String =
         if (pass != null) {
             putJsonObject("restamp") {
                 put("retentionDays", pass.retentionDays)
+                put("chosenAt", pass.chosenAt)
                 put("after", pass.after)
             }
         }
@@ -115,7 +134,7 @@ fun parseState(raw: String?): SyncState {
             restamp = (value["restamp"] as? JsonObject)?.let { saved ->
                 val days = saved.long("retentionDays")
                 val after = saved.string("after")
-                if (days != null && after != null) Restamp(days.toInt(), after) else null
+                if (days != null && after != null) Restamp(days.toInt(), saved.long("chosenAt") ?: 0, after) else null
             },
         )
     }

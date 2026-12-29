@@ -225,7 +225,13 @@ final class FakeAccount: AccountStore {
     return Array(ordered.dropFirst(start).prefix(limit))
   }
 
+  // Turns of the main actor a page read takes, as over a network.
+  var expiryPageTurns = 0
+
   func readExpiryPage(after: String, limit: Int) async throws -> [ExpiryRow] {
+    for _ in 0..<expiryPageTurns {
+      await Task.yield()
+    }
     if failingExpiryPages > 0 {
       failingExpiryPages -= 1
       throw TestFailure(message: "page read failed")
@@ -237,7 +243,25 @@ final class FakeAccount: AccountStore {
     }
   }
 
-  func setExpiries(_ changes: [(id: String, change: ExpiryChange)]) async throws {
+  // Runs between a page of a retention pass being read and written.
+  var onExpiryPage: () -> Void = {}
+
+  func setExpiries(
+    choice: AccountDocument, _ changes: [(id: String, change: ExpiryChange)], finished: Bool
+  ) async throws -> Bool {
+    onExpiryPage()
+    let same =
+      account?.retentionDays == choice.retentionDays && account?.updatedAt == choice.updatedAt
+    if same {
+      stamp(changes)
+      if finished {
+        account?.stampedDays = choice.retentionDays
+      }
+    }
+    return same
+  }
+
+  private func stamp(_ changes: [(id: String, change: ExpiryChange)]) {
     for (id, change) in changes {
       let stored = entries[id]!
       var document = stored.document
@@ -255,8 +279,15 @@ final class FakeAccount: AccountStore {
   /// Another device chooses a retention.
   func chooseElsewhere(_ document: AccountDocument) {
     account = document
+    tellSettings()
+  }
+
+  /// The settings listeners hear the account's settings as they are, or this device's saved copy of
+  /// them.
+  func tellSettings(fromServer: Bool = true) {
     for (_, listener) in settingsListeners {
-      listener(Listing(remote: [], present: nil), AccountCopy(document: document))
+      listener(
+        Listing(remote: [], present: nil), AccountCopy(document: account, fromServer: fromServer))
     }
   }
 
@@ -304,9 +335,6 @@ final class FakeAccount: AccountStore {
         changedEntries.append(EntryChange(id: id, document: stored, syncedAt: serverTime))
       case .account(let document):
         account = document
-        accountChanged = true
-      case .accountStamped(let stampedDays):
-        account?.stampedDays = stampedDays
         accountChanged = true
       }
     }

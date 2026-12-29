@@ -49,7 +49,10 @@ public struct SyncState: Sendable, Equatable {
     }
     if let restamp {
       object["restamp"] =
-        ["retentionDays": restamp.retentionDays, "after": restamp.after] as [String: Any]
+        [
+          "retentionDays": restamp.retentionDays, "chosenAt": restamp.chosenAt,
+          "after": restamp.after,
+        ] as [String: Any]
     }
     let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
     return data.map { bytes in String(decoding: bytes, as: UTF8.self) } ?? "{}"
@@ -72,16 +75,34 @@ public func forgetProgress(_ preferences: any SyncPreferences, uid: String) {
     stateKey(uid), stateAfterStop(parseState(preferences.get(stateKey(uid))))?.toText())
 }
 
+/// The pass due under an account's choice: `pass`, the one under way, if that choice is its own, one
+/// from the start in place of another choice's, whose pages may carry the wrong expiry, or when the
+/// entries were last stamped with another retention, as when the device that chose it stopped
+/// before finishing; nil when none is.
+public func dueRestamp(_ pass: Restamp?, under account: AccountDocument) -> Restamp? {
+  if let pass, pass.retentionDays == account.retentionDays, pass.chosenAt == account.updatedAt {
+    pass
+  } else if pass != nil || needsRestamp(account) {
+    Restamp(retentionDays: account.retentionDays, chosenAt: account.updatedAt, after: "")
+  } else {
+    nil
+  }
+}
+
 /// A pass setting the expiry of the account's entries to a retention, in document id order.
 public struct Restamp: Sendable, Equatable {
   /// The retention being applied, in days; 0 for forever.
   public var retentionDays: Int
+  /// When that retention was chosen, which tells it from the same one chosen again later; 0 in a pass
+  /// saved before this was kept.
+  public var chosenAt: Int64
   /// Id of the last entry done; empty before the first page.
   public var after: String
 
-  /// A pass applying `retentionDays`, carrying on after the entry `after`.
-  public init(retentionDays: Int, after: String) {
+  /// A pass applying `retentionDays`, chosen at `chosenAt`, carrying on after the entry `after`.
+  public init(retentionDays: Int, chosenAt: Int64, after: String) {
     self.retentionDays = retentionDays
+    self.chosenAt = chosenAt
     self.after = after
   }
 }
@@ -134,7 +155,8 @@ public func parseState(_ raw: String?) -> SyncState {
     }
     let restamp = (value["restamp"] as? [String: Any]).flatMap { saved -> Restamp? in
       if let days = long(saved, "retentionDays"), let after = string(saved, "after") {
-        Restamp(retentionDays: Int(clamping: days), after: after)
+        Restamp(
+          retentionDays: Int(clamping: days), chosenAt: long(saved, "chosenAt") ?? 0, after: after)
       } else {
         nil
       }

@@ -60,7 +60,7 @@ class PagingStateTest {
             page = PageCursor(3, "x"),
             pending = listOf("a"),
             account = AccountDocument(90, 7, stampedDays = 30),
-            restamp = Restamp(90, "e"),
+            restamp = Restamp(90, 7, "e"),
         )
         assertEquals(state, parseState(state.toText()))
     }

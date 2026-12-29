@@ -5,6 +5,8 @@ import type { PageCursor } from "./paging.ts";
 export interface Restamp {
   /** The retention being applied, in days; 0 for forever. */
   retentionDays: number;
+  /** When that retention was chosen, which tells it from the same one chosen again later; 0 in a pass saved before this was kept. */
+  chosenAt: number;
   /** Id of the last entry done; empty before the first page. */
   after: string;
 }
@@ -116,7 +118,14 @@ function readRestamp(value: unknown): Restamp | undefined {
     typeof value.retentionDays === "number" &&
     typeof value.after === "string"
   ) {
-    restamp = { retentionDays: value.retentionDays, after: value.after };
+    restamp = {
+      retentionDays: value.retentionDays,
+      chosenAt:
+        "chosenAt" in value && typeof value.chosenAt === "number"
+          ? value.chosenAt
+          : 0,
+      after: value.after,
+    };
   }
   return restamp;
 }

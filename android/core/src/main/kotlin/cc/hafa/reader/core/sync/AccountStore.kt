@@ -64,18 +64,14 @@ sealed interface DocumentWrite {
         /** The document. */
         val document: AccountDocument,
     ) : DocumentWrite
-
-    /** Only the record of what the account's entries were stamped with, merged into its settings document. */
-    data class AccountStamped(
-        /** The retention the entries now all carry, in days; 0 for forever. */
-        val stampedDays: Int,
-    ) : DocumentWrite
 }
 
 /** The account settings a settings listing found. */
 data class AccountCopy(
     /** The parsed document; null when the account has none (or none readable). */
     val document: AccountDocument?,
+    /** Whether the server said so, rather than this device's saved copy. */
+    val fromServer: Boolean = true,
 )
 
 /** An account entry as a pass applying the retention reads it. */
@@ -135,8 +131,12 @@ interface AccountStore {
     /** A page of entries in document id order after [after] (empty for the first), read from the server. */
     suspend fun readExpiryPage(after: String, limit: Int): List<ExpiryRow>
 
-    /** Change only the `expireAt` of these entries, in one batch of at most [BATCH_LIMIT], leaving `syncedAt` alone. */
-    suspend fun setExpiries(changes: List<Pair<String, ExpiryChange>>)
+    /**
+     * Change only the `expireAt` of these entries, at most [BATCH_LIMIT], leaving `syncedAt` alone, and once
+     * [finished] record that the account's entries all carry the retention of [choice]. All in one transaction,
+     * which writes nothing and gives false when the account's choice on the server is another by then.
+     */
+    suspend fun setExpiries(choice: AccountDocument, changes: List<Pair<String, ExpiryChange>>, finished: Boolean): Boolean
 
     /** Write documents in one batch, at most [BATCH_LIMIT]; throws [RefusedWriteException] when the rules or the data refuse it. */
     suspend fun commit(writes: List<DocumentWrite>)
