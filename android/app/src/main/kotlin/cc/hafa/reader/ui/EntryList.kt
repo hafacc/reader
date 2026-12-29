@@ -72,6 +72,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -259,14 +260,12 @@ fun EntryList(snapshot: Snapshot, viewModel: ReaderViewModel, listState: LazyLis
                     }
                     if (view.visible.isEmpty()) {
                         item(key = "empty") {
-                            Column(
-                                Modifier
-                                    .fillParentMaxSize()
-                                    .padding(32.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Text(stringResource(R.string.no_entries), fontSize = 14.sp, lineHeight = 20.sp, color = colors.muted)
+                            Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    painterResource(R.drawable.empty_tray),
+                                    contentDescription = stringResource(R.string.no_entries),
+                                    tint = colors.read,
+                                )
                             }
                         }
                     }

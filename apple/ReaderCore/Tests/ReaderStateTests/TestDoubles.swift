@@ -37,6 +37,17 @@ func runCurrent() async {
   }
 }
 
+/// Let tasks run until `condition` holds, for work off the main actor that a busy machine makes
+/// slow; gives up after a few seconds, leaving the test to say what is missing.
+@MainActor
+func runUntil(_ condition: () -> Bool) async {
+  let limit = ContinuousClock.now + .seconds(10)
+  await runCurrent()
+  while !condition() && ContinuousClock.now < limit {
+    await runCurrent()
+  }
+}
+
 /// The device's time, which only tests move.
 final class TestTime: Sendable {
   private let value: Mutex<Int64>

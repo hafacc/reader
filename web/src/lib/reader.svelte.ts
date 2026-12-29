@@ -34,7 +34,6 @@ import type {
   PulledFeed,
   TrackedFeed,
 } from "$shared/protocol.ts";
-import { LATE_RETRY_MS } from "$shared/queue.ts";
 import { discoverIconLinks, feedCandidates } from "$shared/resolve.ts";
 import { overdueAt } from "$shared/schedule.ts";
 import {
@@ -82,21 +81,6 @@ import { isWebAddress, normalizeUrl } from "./urls.ts";
 const UNREAD_KEY = "h-reader:unread-only";
 /** How often the page picks up what the extension has found while it is shown. */
 export const COLLECT_MS = 3000;
-/**
- * Longest time a list a refresh settled holds while empty and the extension
- * still says it is checking: only a backstop, since the hold ends at the
- * first drain that says it is not, for an extension kept busy by its own
- * scheduled checks. Generous, so a large refresh's slow feeds, retried in the
- * background, are in well before it: three minutes past the refresh's own
- * late retries, plus `REFRESH_HOLD_PER_FEED_MS` for each feed it checked.
- */
-export const REFRESH_HOLD_MS = LATE_RETRY_MS + COLLECT_MS + 3 * 60_000;
-/**
- * More hold for each feed a refresh checked: the extension checks eight at
- * once, so a second each gives every feed the eight seconds a refresh waits
- * for one (`FOREGROUND_TIMEOUT_MS`) again.
- */
-export const REFRESH_HOLD_PER_FEED_MS = 1000;
 // shortest time the refreshing marks stay on, so a quick check is still seen
 const MIN_REFRESH_MS = 700;
 // most addresses tried while looking for a feed
@@ -543,18 +527,6 @@ export class Reader {
   private readonly loadingBodies = new Map<string, Promise<string>>();
   /** Refreshes under way; they can overlap. */
   private refreshCount = 0;
-  /**
-   * Until when, in milliseconds since the epoch, a list a refresh the person
-   * asked for settled last holds even while it shows nothing, while the
-   * extension is still checking what that refresh did not wait for: what
-   * those checks bring lands after it ends and waits for the list to be next
-   * settled. Zero when none holds. It ends when the extension says it is
-   * checking nothing or is gone (several missed pings, not one); `REFRESH_HOLD_MS` and
-   * `REFRESH_HOLD_PER_FEED_MS` cap it for an extension that never stops.
-   */
-  private refreshHeldUntil = 0;
-  /** Whether the last pickup from the extension got an answer, so `extensionChecking` is current. */
-  private drainAnswered = false;
   /** When each removed feed or setting was removed, by tombstone key. */
   private tombstones = new Map<string, number>();
   private draining: Promise<void> | undefined;
@@ -937,27 +909,20 @@ export class Reader {
   /** Let every article that has arrived into the list. */
   private settleList(): void {
     this.heldEntries = new Set(this.entries.map((entry) => entry.id));
-    this.refreshHeldUntil = 0;
   }
 
   /**
-   * Before articles or feeds arrive in the background: a feed the sidebar
-   * does not list now stays out until it is next settled, so what arrives
-   * adds no rows. Returns what to do once they have arrived: a list or
-   * sidebar that showed nothing takes them in, since no row can move, except
-   * a list a refresh settled last (see `refreshHeldUntil`).
+   * Before articles or feeds arrive in the background: the articles wait for
+   * the list to be next settled, even while it shows nothing, and a feed the
+   * sidebar does not list now stays out until then too. Returns what to do
+   * once they have arrived: a sidebar that listed nothing takes them in.
    */
   private holdLists(): () => void {
-    const listShowed =
-      this.visible.length > 0 || Date.now() < this.refreshHeldUntil;
     const listedNow = this.feeds.filter((feed) => this.listed(feed));
     if (this.heldFeeds !== undefined) {
       this.heldFeeds = new Set(listedNow.map((feed) => feed.id));
     }
     return (): void => {
-      if (!listShowed && this.heldEntries !== undefined) {
-        this.settleList();
-      }
       if (listedNow.length === 0 && this.heldFeeds !== undefined) {
         this.freezeOrder();
         this.heldFeeds = new Set(this.feeds.map((feed) => feed.id));
@@ -1168,9 +1133,6 @@ export class Reader {
         await this.drainExtension();
         // what the slower checks bring lands unseen, as background arrivals do
         logFailure(dueChecked.then(() => this.drainExtension()));
-      } else if (!this.extension.version) {
-        // gone, so nothing it is checking can arrive; a single miss may be a reload
-        this.refreshHeldUntil = 0;
       }
     } finally {
       this.checked = true;
@@ -1402,9 +1364,6 @@ export class Reader {
       this.pinned = {};
       this.heldTopics = {};
       const started = Date.now();
-      const checkedCount =
-        feedIds.length > 0 ? feedIds.length : this.feeds.length;
-      let drained = false;
       try {
         if (
           this.unreadOnly &&
@@ -1418,7 +1377,6 @@ export class Reader {
           ids: this.visible.map((entry) => entry.id),
         };
         await this.checkFeeds(feedIds);
-        drained = true;
       } finally {
         const remaining = MIN_REFRESH_MS - (Date.now() - started);
         if (remaining > 0) {
@@ -1430,13 +1388,6 @@ export class Reader {
           this.frozenList = undefined;
           this.pinned = {};
           this.settle();
-          // a failed drain says nothing of what the extension is checking now
-          this.refreshHeldUntil =
-            drained && this.drainAnswered && this.extensionChecking
-              ? Date.now() +
-                REFRESH_HOLD_MS +
-                checkedCount * REFRESH_HOLD_PER_FEED_MS
-              : 0;
           this.refreshesEnded += 1;
         }
       }
@@ -1464,9 +1415,6 @@ export class Reader {
   async collect(): Promise<void> {
     if (await this.extension.detect()) {
       await this.drainExtension();
-    } else if (!this.extension.version) {
-      // gone, so nothing it is checking can arrive; a single miss may be a reload
-      this.refreshHeldUntil = 0;
     }
   }
 
@@ -2138,7 +2086,6 @@ export class Reader {
     this.heldEntries = undefined;
     this.heldFeeds = undefined;
     this.frozenList = undefined;
-    this.refreshHeldUntil = 0;
     this.select({ kind: "all" });
     this.freezeOrder();
     await this.trackFeeds();
@@ -2637,45 +2584,32 @@ export class Reader {
     }
   }
 
-  /**
-   * One drain and its acknowledgment; whether the extension has more waiting.
-   * One that fails or throws partway counts as unanswered.
-   */
+  /** One drain and its acknowledgment; whether the extension has more waiting. */
   private async drainRound(): Promise<boolean> {
-    let answered = false;
     let more = false;
-    try {
-      const response = this.extension.version
-        ? await this.extension.send({ type: "drain" })
-        : undefined;
-      if (response?.type === "drained") {
-        const known = new Set(this.entries.map((entry) => entry.id));
-        const found: PreparedEntries = { entries: [], bodies: new Map() };
-        for (const pulled of response.pulled) {
-          // biome-ignore lint/performance/noAwaitInLoops: one feed at a time so no entry is added twice
-          const prepared = await this.takePulled(pulled, known);
-          found.entries.push(...prepared.entries);
-          for (const [id, body] of prepared.bodies) {
-            found.bodies.set(id, body);
-          }
+    const response = this.extension.version
+      ? await this.extension.send({ type: "drain" })
+      : undefined;
+    if (response?.type === "drained") {
+      const known = new Set(this.entries.map((entry) => entry.id));
+      const found: PreparedEntries = { entries: [], bodies: new Map() };
+      for (const pulled of response.pulled) {
+        // biome-ignore lint/performance/noAwaitInLoops: one feed at a time so no entry is added twice
+        const prepared = await this.takePulled(pulled, known);
+        found.entries.push(...prepared.entries);
+        for (const [id, body] of prepared.bodies) {
+          found.bodies.set(id, body);
         }
-        await this.commitEntries(found);
-        await this.applyStatus(response.status);
-        this.extensionChecking = response.checking === true;
-        await this.extension.send({ type: "ack", upTo: response.seq });
-        // extensions before paged drains send no flag
-        more = response.more === true && response.seq > 0;
-        answered = true;
-      } else if (!this.extension.version) {
-        // a single failed pickup says nothing of what the extension is checking; only a gone one checks nothing
-        this.extensionChecking = false;
       }
-    } finally {
-      this.drainAnswered = answered;
-      if (!(this.extensionChecking || more || this.refreshing)) {
-        // what the refresh left to the background is all in; what the list held stays held
-        this.refreshHeldUntil = 0;
-      }
+      await this.commitEntries(found);
+      await this.applyStatus(response.status);
+      this.extensionChecking = response.checking === true;
+      await this.extension.send({ type: "ack", upTo: response.seq });
+      // extensions before paged drains send no flag
+      more = response.more === true && response.seq > 0;
+    } else if (!this.extension.version) {
+      // a single failed pickup says nothing of what the extension is checking; only a gone one checks nothing
+      this.extensionChecking = false;
     }
     return more;
   }

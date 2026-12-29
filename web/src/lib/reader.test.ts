@@ -1,19 +1,13 @@
-import { beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import type { ParsedFeed } from "$shared/feed.ts";
 import { DEFAULT_SETTINGS } from "$shared/filter.ts";
 import { UNSETTLED_TRIES } from "$shared/https.ts";
 import { entryId, feedId } from "$shared/id.ts";
-import type { ExtensionResponse } from "$shared/protocol.ts";
-import { LATE_RETRY_MS } from "$shared/queue.ts";
+import type { ExtensionResponse, PulledFeed } from "$shared/protocol.ts";
 import { OVERDUE_MS } from "$shared/schedule.ts";
 import { copy } from "./copy.ts";
 import { GATE_TIMING } from "./load-gate.ts";
-import {
-  COLLECT_MS,
-  REFRESH_HOLD_MS,
-  REFRESH_HOLD_PER_FEED_MS,
-  Reader,
-} from "./reader.svelte.ts";
+import { Reader } from "./reader.svelte.ts";
 import { sampleEntry, sampleFeed } from "./sync/fixtures.ts";
 import { emptyChange, type LocalChange } from "./sync/host.ts";
 import { TRACK_BUDGET } from "./track.ts";
@@ -38,6 +32,26 @@ function makeReader(entries: Entry[]): Reader {
   reader.entries = entries;
   reader.loaded = true;
   return reader;
+}
+
+/** A pulled feed with an article for each of `guids`. */
+function feedWith(guids: string[]): ParsedFeed {
+  return {
+    title: "Feed",
+    siteUrl: "",
+    iconUrl: "",
+    entries: guids.map((guid) => ({
+      guid,
+      title: guid,
+      url: `http://site.example/${guid}`,
+      published: 0,
+      author: "",
+      imageUrl: "",
+      summary: "",
+      html: "",
+      categories: [],
+    })),
+  };
 }
 
 beforeEach(() => {
@@ -145,6 +159,50 @@ describe("starting", () => {
         : Promise.resolve(replies[request.type]);
     await reader.init();
     expect(reader.connected).toBe(true);
+  });
+
+  test("a list that opens empty opens on time and stays empty until a refresh", async () => {
+    const reader = makeReader([article("old", { read: true })]);
+    reader.checked = false;
+    reader.openingWaitMs = 5;
+    const { promise: checked, resolve: endCheck } = Promise.withResolvers<
+      ExtensionResponse | undefined
+    >();
+    let pulled: PulledFeed[] = [];
+    reader.extension.send = (
+      request,
+    ): Promise<ExtensionResponse | undefined> => {
+      let reply: Promise<ExtensionResponse | undefined>;
+      if (request.type === "ping") {
+        reply = Promise.resolve({ type: "pong", version: "1.0.0" });
+      } else if (request.type === "drain") {
+        reply = Promise.resolve({
+          type: "drained",
+          seq: 1,
+          more: false,
+          status: [],
+          pulled,
+        });
+      } else if (request.type === "checkDue") {
+        reply = checked;
+      } else {
+        reply = Promise.resolve(undefined);
+      }
+      return reply;
+    };
+    // the due check has not ended, so only the limit can end this
+    await reader.connect();
+    reader.settle();
+    expect(reader.visible).toEqual([]);
+    pulled = [
+      { feedId: "tech", feed: feedWith(["new"]), etag: "", lastModified: "" },
+    ];
+    endCheck(undefined);
+    await reader.collect();
+    expect(reader.entries.map((entry) => entry.title)).toContain("new");
+    expect(reader.visible).toEqual([]);
+    await reader.refresh();
+    expect(reader.visible.map((entry) => entry.title)).toEqual(["new"]);
   });
 
   test("an extension too old to check due feeds still opens and drains", async () => {
@@ -362,13 +420,18 @@ describe("loading", () => {
     expect(reader.visible.map((entry) => entry.id)).toEqual(["b", "a"]);
   });
 
-  test("an empty list takes in what arrives, since no row can move", async () => {
+  test("an empty list waits for a refresh too", async () => {
     const reader = started([]);
+    reader.extension.version = "test";
+    reader.extension.send = (): Promise<undefined> =>
+      Promise.resolve(undefined);
     reader.settle();
     await reader["applyRemote"]({
       ...emptyChange(),
       entries: [article("b", { feedId: "tech" })],
     });
+    expect(reader.visible).toEqual([]);
+    await reader.refresh();
     expect(reader.visible.map((entry) => entry.id)).toEqual(["b"]);
   });
 
@@ -1007,25 +1070,6 @@ describe("more counts and views", () => {
 });
 
 describe("talking to the extension", () => {
-  function feedWith(guids: string[]): ParsedFeed {
-    return {
-      title: "Feed",
-      siteUrl: "",
-      iconUrl: "",
-      entries: guids.map((guid) => ({
-        guid,
-        title: guid,
-        url: `http://site.example/${guid}`,
-        published: 0,
-        author: "",
-        imageUrl: "",
-        summary: "",
-        html: "",
-        categories: [],
-      })),
-    };
-  }
-
   test("one drain adds every pulled feed's new entries, upgraded to https", async () => {
     const reader = makeReader([]);
     reader.extension.version = "test";
@@ -1236,207 +1280,6 @@ describe("talking to the extension", () => {
     expect(reader.visible).toEqual([]);
     reader.select({ kind: "starred" });
     reader.select({ kind: "all" });
-    expect(reader.visible.map((entry) => entry.guid)).toEqual(["late"]);
-  });
-
-  test("after the refresh's late feeds are done, an empty list takes in a later check again", async () => {
-    const reader = makeReader([]);
-    reader.extension.version = "test";
-    reader.settle();
-    let pulled: string[] = [];
-    let checking = true;
-    reader.extension.send = (request): Promise<ExtensionResponse | undefined> =>
-      Promise.resolve(
-        request.type === "drain"
-          ? {
-              type: "drained",
-              seq: 0,
-              more: false,
-              status: [],
-              checking,
-              pulled:
-                pulled.length === 0
-                  ? []
-                  : [
-                      {
-                        feedId: "tech",
-                        feed: feedWith(pulled),
-                        etag: "",
-                        lastModified: "",
-                      },
-                    ],
-            }
-          : undefined,
-      );
-    await reader.refresh();
-    pulled = ["late"];
-    checking = false;
-    await reader["drainExtension"]();
-    expect(reader.visible).toEqual([]);
-    pulled = ["late", "later"];
-    await reader["drainExtension"]();
-    expect(reader.visible.map((entry) => entry.guid).sort()).toEqual([
-      "late",
-      "later",
-    ]);
-  });
-
-  /** A reader with an empty settled list whose extension answers drains with `pulled` from `tech` and `checking`. */
-  interface CheckingState {
-    pulled: string[];
-    checking: boolean;
-    answers: boolean;
-  }
-
-  function checkingReader(state: CheckingState): Reader {
-    const reader = makeReader([]);
-    reader.extension.version = "test";
-    reader.settle();
-    reader.extension.send = (
-      request,
-    ): Promise<ExtensionResponse | undefined> => {
-      let response: ExtensionResponse | undefined;
-      if (request.type === "ping" && state.answers) {
-        response = { type: "pong", version: "test" };
-      } else if (request.type === "drain") {
-        response = {
-          type: "drained",
-          seq: 0,
-          more: false,
-          status: [],
-          checking: state.checking,
-          pulled:
-            state.pulled.length === 0
-              ? []
-              : [
-                  {
-                    feedId: "tech",
-                    feed: feedWith(state.pulled),
-                    etag: "",
-                    lastModified: "",
-                  },
-                ],
-        };
-      }
-      return Promise.resolve(response);
-    };
-    return reader;
-  }
-
-  test("an empty list a refresh settled takes in what arrives again once the extension is gone", async () => {
-    const state: CheckingState = { pulled: [], checking: true, answers: true };
-    const reader = checkingReader(state);
-    await reader.refresh();
-    state.answers = false;
-    await reader.collect();
-    await reader.collect();
-    await reader.collect();
-    expect(reader.extension.version).toBe("");
-    state.answers = true;
-    state.pulled = ["late"];
-    await reader.collect();
-    expect(reader.visible.map((entry) => entry.guid)).toEqual(["late"]);
-  });
-
-  test("an empty list a refresh settled holds while the extension keeps checking, up to a cap that grows with the feeds", async () => {
-    const state: CheckingState = { pulled: [], checking: true, answers: true };
-    const reader = checkingReader(state);
-    const start = Date.now();
-    await reader.refresh();
-    const cap =
-      REFRESH_HOLD_MS + reader.feeds.length * REFRESH_HOLD_PER_FEED_MS;
-    try {
-      // well past the refresh's own late retries, a large refresh is still being checked
-      setSystemTime(new Date(start + LATE_RETRY_MS + COLLECT_MS + 1));
-      state.pulled = ["late"];
-      await reader["drainExtension"]();
-      expect(reader.visible).toEqual([]);
-      // the hold starts once the refresh ends, at least its shortest showing later
-      setSystemTime(new Date(start + cap + 1000));
-      state.pulled = ["late", "later"];
-      await reader["drainExtension"]();
-    } finally {
-      setSystemTime();
-    }
-    expect(reader.visible.map((entry) => entry.guid).sort()).toEqual([
-      "late",
-      "later",
-    ]);
-  });
-
-  test("a refresh whose drain fails does not hold an empty list on an old report of checking", async () => {
-    const state: CheckingState = { pulled: [], checking: true, answers: true };
-    const reader = checkingReader(state);
-    await reader["drainExtension"]();
-    expect(reader.extensionChecking).toBe(true);
-    const answer = reader.extension.send;
-    reader.extension.send = (
-      request,
-    ): Promise<ExtensionResponse | undefined> =>
-      request.type === "drain"
-        ? Promise.reject(new Error("drain failed"))
-        : answer(request);
-    await expect(reader.refresh()).rejects.toThrow("drain failed");
-    reader.extension.send = answer;
-    state.pulled = ["late"];
-    await reader["drainExtension"]();
-    expect(reader.visible.map((entry) => entry.guid)).toEqual(["late"]);
-  });
-
-  test("a refresh whose drain gets no answer does not hold an empty list", async () => {
-    const state: CheckingState = { pulled: [], checking: true, answers: true };
-    const reader = checkingReader(state);
-    await reader["drainExtension"]();
-    const answer = reader.extension.send;
-    reader.extension.send = (
-      request,
-    ): Promise<ExtensionResponse | undefined> =>
-      request.type === "drain" ? Promise.resolve(undefined) : answer(request);
-    await reader.refresh();
-    reader.extension.send = answer;
-    state.pulled = ["late"];
-    await reader["drainExtension"]();
-    expect(reader.visible.map((entry) => entry.guid)).toEqual(["late"]);
-  });
-
-  test("a single missed pickup keeps the hold of an empty list a refresh settled", async () => {
-    const state: CheckingState = { pulled: [], checking: true, answers: true };
-    const reader = checkingReader(state);
-    await reader.refresh();
-    state.answers = false;
-    await reader.collect();
-    expect(reader.extension.version).toBe("test");
-    const answer = reader.extension.send;
-    reader.extension.send = (
-      request,
-    ): Promise<ExtensionResponse | undefined> =>
-      request.type === "drain" ? Promise.resolve(undefined) : answer(request);
-    state.answers = true;
-    await reader.collect();
-    expect(reader.extensionChecking).toBe(true);
-    reader.extension.send = answer;
-    state.pulled = ["late"];
-    await reader.collect();
-    expect(reader.visible).toEqual([]);
-  });
-
-  test("a pickup that throws partway still ends the hold once the extension says it is checking nothing", async () => {
-    const state: CheckingState = { pulled: [], checking: true, answers: true };
-    const reader = checkingReader(state);
-    await reader.refresh();
-    const answer = reader.extension.send;
-    reader.extension.send = (
-      request,
-    ): Promise<ExtensionResponse | undefined> =>
-      request.type === "ack"
-        ? Promise.reject(new Error("ack failed"))
-        : answer(request);
-    state.checking = false;
-    await expect(reader["drainExtension"]()).rejects.toThrow("ack failed");
-    expect(reader["drainAnswered"]).toBe(false);
-    reader.extension.send = answer;
-    state.pulled = ["late"];
-    await reader["drainExtension"]();
     expect(reader.visible.map((entry) => entry.guid)).toEqual(["late"]);
   });
 

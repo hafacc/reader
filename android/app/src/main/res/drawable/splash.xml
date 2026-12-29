@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Android before 12 shows while the app starts: the launcher icon as Android 12 and later draw it on their own splash screen, 160dp across in the device's icon shape, in the middle of the page. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/page" />
+    <item
+        android:width="160dp"
+        android:height="160dp"
+        android:drawable="@mipmap/ic_launcher"
+        android:gravity="center" />
+</layer-list>

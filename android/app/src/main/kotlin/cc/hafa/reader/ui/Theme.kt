@@ -42,7 +42,7 @@ data class ReaderColors(
     val star: Color,
     /** Sync up to date. */
     val ok: Color,
-    /** Titles of read articles. */
+    /** Titles of read articles, and the empty list's icon. */
     val read: Color,
 )
 

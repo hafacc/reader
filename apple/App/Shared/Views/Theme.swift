@@ -10,7 +10,7 @@ extension Color {
   static let star = Color("Star")
   /// Sync up to date.
   static let syncOk = Color("SyncOk")
-  /// Titles of read articles, and topics on a row.
+  /// Titles of read articles, topics on a row, and the empty list's icon.
   static let readTitle = Color("ReadTitle")
   /// The loading screen behind the logo.
   static let launchPage = Color("LaunchPage")

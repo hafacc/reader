@@ -283,9 +283,10 @@ private struct EmptyList: View {
       && [.connecting, .syncing, .synced].contains(report.status)
     if !firstRun {
       ContentUnavailableView {
-        Text(Copy.noEntries)
-          .font(.body)
-          .foregroundStyle(.secondary)
+        Image(systemName: "tray")
+          .font(.system(size: 60, weight: .light))
+          .foregroundStyle(Color.readTitle)
+          .accessibilityLabel(Copy.noEntries)
       }
     } else if arriving {
       ContentUnavailableView {

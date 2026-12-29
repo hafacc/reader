@@ -54,6 +54,8 @@ public struct ReaderState: Sendable, Equatable {
   public var heldEntries: Set<String>?
   /// Ids of the feeds the sidebar may list, held like ``heldEntries``; nil lets every feed in.
   public var heldFeeds: Set<String>?
+  /// Times the loading screen has let the person in, each settling the lists.
+  public var letIns: Int
   /// Imports whose feeds are being checked for the first time.
   public var importing: Int
   /// The list as it stood when a refresh the person asked for began. That view lists exactly these
@@ -61,10 +63,6 @@ public struct ReaderState: Sendable, Equatable {
   public var frozenList: FrozenList?
   /// Refreshes the person asked for that have ended; the list goes back to its top at each.
   public var refreshesEnded: Int
-  /// Whether a refresh the person asked for settled the list last and the checks it did not wait
-  /// for are still going, so it holds even while it shows nothing: what those checks bring lands
-  /// after it ends and waits for the list to be next settled.
-  public var refreshSettled: Bool
 
   /// A state; every field defaults to that of a reader that has loaded nothing.
   public init(
@@ -91,10 +89,10 @@ public struct ReaderState: Sendable, Equatable {
     frozenRank: [String: Int]? = nil,
     heldEntries: Set<String>? = nil,
     heldFeeds: Set<String>? = nil,
+    letIns: Int = 0,
     importing: Int = 0,
     frozenList: FrozenList? = nil,
-    refreshesEnded: Int = 0,
-    refreshSettled: Bool = false
+    refreshesEnded: Int = 0
   ) {
     self.feeds = feeds
     self.entries = entries
@@ -119,10 +117,10 @@ public struct ReaderState: Sendable, Equatable {
     self.frozenRank = frozenRank
     self.heldEntries = heldEntries
     self.heldFeeds = heldFeeds
+    self.letIns = letIns
     self.importing = importing
     self.frozenList = frozenList
     self.refreshesEnded = refreshesEnded
-    self.refreshSettled = refreshSettled
   }
 
   /// Whether feeds are being checked now.

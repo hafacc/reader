@@ -17,12 +17,25 @@ public func loadingBusy(_ state: ReaderState, _ sync: SyncReport, awaited: Bool)
 /// for the lists to be settled. The same as the web app's `OPENING_WAIT_MS`.
 public let openingWaitMs: Int64 = 1_000
 
+/// Whether the loading screen covers `drawn`, the state the screens draw now (nil before the
+/// first). It does while `gate` holds the person, and, since what is drawn is worked out late,
+/// until that has loaded and holds the lists as they were settled by the last of `letIns` times
+/// the gate opened.
+public func covers(_ gate: LoadGate, drawn: ReaderState?, letIns: Int) -> Bool {
+  if let drawn {
+    gate.blocks || !drawn.loaded || drawn.letIns < letIns
+  } else {
+    true
+  }
+}
+
 /// What the loading screen shows.
 public enum GatePhase: Sendable, Hashable {
   /// Nothing: the person is let in.
   case open
 
-  /// A blank screen for a moment, so a quick load shows no logo.
+  /// No moving logo for a moment, so a quick load shows none: blank, or as the app opens the still
+  /// logo of the launch screen.
   case waiting
 
   /// The turning logo.
@@ -80,8 +93,8 @@ public struct LoadGate: Sendable, Hashable {
   /// The loading screen at `now`, with `busy` saying whether something that can still change
   /// the lists is loading.
   ///
-  /// A load holds the person behind a blank screen at first, and behind the turning logo once
-  /// it has run ``GateTiming/delayMs``; an instant load shows no logo. Once shown, the logo
+  /// A load holds the person behind a still screen at first, and behind the turning logo once
+  /// it has run ``GateTiming/delayMs``; an instant load never shows it. Once shown, the logo
   /// stays at least ``GateTiming/minShownMs``. A load still running after
   /// ``GateTiming/timeoutMs`` lets the person in and holds no one until it ends; the next one
   /// starts over.

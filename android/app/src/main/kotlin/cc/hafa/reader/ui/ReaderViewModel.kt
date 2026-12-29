@@ -20,6 +20,7 @@ import cc.hafa.reader.core.ReaderModel
 import cc.hafa.reader.core.ReaderState
 import cc.hafa.reader.core.ReaderView
 import cc.hafa.reader.core.ReadingFont
+import cc.hafa.reader.core.covers
 import cc.hafa.reader.core.loadingBusy
 import cc.hafa.reader.core.Selection
 import cc.hafa.reader.core.sync.RetentionDays
@@ -48,7 +49,6 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -147,7 +147,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     /** The latest state and view; null until first worked out. */
     val snapshot: StateFlow<Snapshot?> = model.state
-        .mapLatest { state -> Snapshot(state, model.viewOf(state)) }
+        // Not mapLatest: changes that keep coming, as while feeds are checked, would each throw away the view being worked out.
+        .map { state -> Snapshot(state, model.viewOf(state)) }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
@@ -159,8 +160,20 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     private val mutableGate = MutableStateFlow(LoadGate.started(SystemClock.elapsedRealtime()))
 
-    /** The loading screen, which holds the person while what can still change the lists loads. */
+    /** The loading screen, which holds the person while what can still change the lists loads; see [covered] for whether it shows. */
     val gate: StateFlow<LoadGate> = mutableGate.asStateFlow()
+
+    /** Whether Android's own splash screen may still be over the app, as it is at first. */
+    var splashShowing by mutableStateOf(true)
+        private set
+
+    /** Android's splash screen is gone. */
+    fun splashEnded() {
+        splashShowing = false
+    }
+
+    /** Whether the loading screen covers what [drawn] shows: while the splash screen is up, and as [covers] says. */
+    fun covered(gate: LoadGate, drawn: Snapshot?): Boolean = splashShowing || covers(gate, drawn?.state, model.state.value.letIns)
 
     private val noticeChannel = Channel<Notice>(Channel.BUFFERED)
 

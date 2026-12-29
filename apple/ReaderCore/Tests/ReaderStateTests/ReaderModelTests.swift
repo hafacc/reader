@@ -72,15 +72,19 @@ struct ReaderModelTests {
     #expect(titles(model) == ["Story later", "one"])
   }
 
-  @Test("an empty list takes in what arrives, since no row can move")
-  func emptyListTakesArrivals() async throws {
+  @Test("an empty list waits for a refresh too, but shows a feed just added")
+  func emptyListWaitsForRefresh() async throws {
     let model = model()
+    model.letIn()
     try await add(model, "https://a.example/feed", "one")
+    #expect(titles(model) == ["one"])
     let feed = try #require(model.state.feeds.first)
     model.select(.starred)
     model.settle()
     let star = changed(article("star", feed.id, time.now)) { entry in entry.starred = true }
     try await model.syncHost.apply(RemoteChange(entries: [star]))
+    #expect(titles(model).isEmpty)
+    try await model.refresh()
     #expect(titles(model) == ["Story star"])
   }
 
@@ -572,52 +576,6 @@ struct ReaderModelTests {
     #expect(titles(model) == ["late"])
   }
 
-  @Test("after the refresh's late feeds are done, an empty list takes in a later check again")
-  func emptyListTakesInAfterLateFeeds() async throws {
-    let model = model()
-    let address = "https://a.example/feed"
-    try await add(model, address, "one")
-    model.markAllRead()
-    model.select(.starred)
-    model.select(.all)
-    model.letIn()
-    fetcher.slow.insert(address)
-    fetcher.answers[address] = FetchOutcome(status: 200, text: rss("A", "one", "late"))
-    try await model.refresh()
-    await model.awaitChecks()
-    #expect(titles(model).isEmpty)
-    #expect(!model.state.refreshSettled)
-    fetcher.slow.remove(address)
-    fetcher.answers[address] = FetchOutcome(status: 200, text: rss("A", "one", "late", "later"))
-    time.now = try #require(model.state.feeds.first).schedule.nextFetch
-    try await model.refreshDue()
-    #expect(titles(model).sorted() == ["late", "later"])
-  }
-
-  @Test("an import's first checks do not hold the list a refresh settled")
-  func importChecksDoNotHoldRefresh() async throws {
-    let model = model()
-    let address = "https://a.example/feed"
-    try await add(model, address, "one")
-    model.markAllRead()
-    model.select(.starred)
-    model.select(.all)
-    model.letIn()
-    let gate = Completion()
-    fetcher.answers["https://x.example/rss"] = FetchOutcome(status: 200, text: rss("X", "one"))
-    fetcher.gates["https://x.example/rss"] = gate
-    _ = try await model.importOpml(
-      #"<opml><body><outline xmlUrl="https://x.example/rss"/></body></opml>"#)
-    await runCurrent()
-    fetcher.answers[address] = FetchOutcome(status: 304)
-    let feedId = try #require(model.state.feeds.first { feed in feed.url == address }).id
-    try await model.refresh([feedId])
-    await runCurrent()
-    #expect(!model.state.refreshSettled)
-    gate.complete()
-    await model.awaitChecks()
-  }
-
   @Test("entries a failed save lost are not taken as known, and their feed is sent whole again")
   func failedSaveForgotten() async throws {
     let model = model()
@@ -967,6 +925,54 @@ struct ReaderModelTests {
     await waits.advance(by: openingWaitMs)
     try await offline.value
     gate.complete()
+  }
+
+  @Test("a list that opens empty opens on time and stays empty until a refresh")
+  func emptyListOpensOnTime() async throws {
+    let first = model()
+    let address = "https://a.example/feed"
+    try await add(first, address, "one")
+    first.select(.all)
+    first.markAllRead()
+    await first.awaitWrites()
+    time.now += maxIntervalMs
+    let gate = Completion()
+    fetcher.gates[address] = gate
+    fetcher.answers[address] = FetchOutcome(status: 200, text: rss(address, "one", "two"))
+    let model = model()
+    var finished = false
+    let opening = Task {
+      try await model.openChecks()
+      finished = true
+    }
+    await runUntil { fetcher.requests.count == 2 }
+    #expect(!finished, "waiting for the due feed")
+    await waits.advance(by: openingWaitMs)
+    try await opening.value
+    model.letIn()
+    gate.complete()
+    await model.awaitChecks()
+    #expect(model.state.entries.contains { entry in entry.title == "two" })
+    #expect(titles(model).isEmpty)
+    try await model.refresh()
+    #expect(titles(model) == ["two"])
+  }
+
+  @Test("the loading screen stays until what is drawn is the list it let the person in to")
+  func coverWaitsForDrawnList() async throws {
+    let model = model()
+    let unread = model.state
+    try await add(model, "https://a.example/feed", "one")
+    try await model.load()
+    let behind = model.state
+    let open = LoadGate()
+    #expect(covers(LoadGate.started(0), drawn: behind, letIns: 0))
+    model.letIn()
+    let needed = model.state.letIns
+    #expect(covers(open, drawn: nil, letIns: needed))
+    #expect(covers(open, drawn: unread, letIns: needed))
+    #expect(covers(open, drawn: behind, letIns: needed))
+    #expect(!covers(open, drawn: model.state, letIns: needed))
   }
 
   @Test("the sidebar order holds until the next refresh")

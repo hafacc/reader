@@ -550,19 +550,33 @@ and says nothing. Web with the extension closed gets nothing until a device open
   leaves the app from the list on Android): at opening, while stored data is
   read (and, on the web, the extension is found and what it fetched while the
   app was closed is taken in), and until the feeds past their due time have
-  been checked or 1 s has passed; while the account's data arrives, with or
+  been checked or 1 s has passed, whether or not the list would open empty; while the account's data arrives, with or
   without the extension, at opening when signed in and after signing in or replacing this device's data, until
   its feeds and settings have come from the server, the entry listener's first
   changes from the server (not the device's own saved copy, whose read marks may
   be out of date) are stored and the first pass has the last 90 days (sync offline,
   failing or waiting for a choice does not hold it); and after an import,
-  until its feeds' first check is in. It is blank for its first 300 ms, so an
-  instant load shows nothing, then shows the turning logo for at least 700 ms;
+  until its feeds' first check is in. It has no moving logo for its first 300 ms, so an
+  instant load shows none, then shows the turning logo for at least 700 ms: until then it is
+  blank, except as the Android and iPhone apps open, when it shows the still logo the system's
+  splash (or launch) screen does (see below);
   after 15 s it lets the person in whatever is still loading, which goes on
   unseen. Each time it lets the person in, the lists are settled: the article
   list and the sidebar take in everything that has arrived and the sidebar
-  order is worked out again. The state machine is `web/src/lib/load-gate.ts`
+  order is worked out again. The screens draw a state worked out off the main thread
+  on Android and the iPhone, so there the loading screen also stays until the settled lists are
+  what is drawn (`covers`); it then fades. The state machine is `web/src/lib/load-gate.ts`
   and `android/core/.../LoadGate.kt`, with the same timing and tests.
+- **Splash screen:** the apps open without a seam: the system's splash screen shows
+  the still logo, the loading screen takes over with the same logo at the same size and
+  place, its arcs set off from that pose once the load is slow, and it fades into the filled
+  list; a quick load goes from the still logo straight to the fade. On Android 12 and later the
+  system draws the icon 160 dp across in the device's icon shape, over it the 108-unit launcher
+  foreground at 240 dp, and Android 8 to 11 get the same from a window background
+  (`drawable/splash.xml`); `SplashLogo` draws it again with the shape the device gives. The
+  app drops Android's own splash exit fade, and holds its loading screen, still, until
+  the splash screen is gone. The iPhone's launch screen shows the logo 56 points across
+  (`LaunchLogo`). With animations off the logo stays still.
 - **No pop-in:** once the person is in, articles and feeds that arrive in the
   background (checks, the extension's drains, WorkManager, the account) wait
   for the lists to be settled: the article list takes them in when the view
@@ -572,24 +586,12 @@ and says nothing. Web with the extension closed gets nothing until a device open
   articles arrive, and an article read on another device stays listed until
   the view changes, as one read here does; read articles go when the loading
   screen lets the person in and when a refresh ends, before the list is seen
-  again. A list or sidebar that shows
-  nothing takes in what arrives, since no row can move, except a list that a
-  refresh the person asked for settled last: what that refresh did not wait
-  for (feeds left to the background, slow ones tried again) lands after it
-  ends and waits like the rest, as do articles that arrive from the account
-  meanwhile, so nothing appears after the turning marker stops. Once those
-  checks are all done (on the web, at the first pickup where the extension
-  says it is checking nothing, or once it is gone, after several missed pings
-  in a row, not one; a pickup that fails partway says nothing of what it is
-  checking; since its own scheduled checks could keep it busy for good, the
-  hold ends anyway after `LATE_RETRY_MS`, 3 seconds for the next pickup and
-  3 minutes, plus a second for each feed the refresh checked), an empty list
-  takes in what arrives again. What it held stays out when the hold ends:
-  it comes in when the view changes, unread only or show filtered is
-  switched, the next refresh ends, or something new arrives and the empty
-  list takes it in along with them. A refresh ends without waiting for slow
-  feeds, and nothing pops in once it has. A feed the person adds
-  shows at once. Unread counts still change as marks and articles arrive.
+  again. An empty list
+  waits like any other, so it never opens empty and then fills: what arrives shows
+  after the next refresh, or when the view changes. So does what a refresh did not wait for
+  (feeds left to the background, slow ones tried again), so nothing appears after the
+  turning marker stops. Only a sidebar that lists no feed takes in what arrives. A feed the person
+  adds shows at once. Unread counts still change as marks and articles arrive.
 - **Refresh dot:** a small accent dot on the sidebar logo and on the logo in the
   phone list's bottom bar ("Some feeds are due for a check") says a refresh would help: a feed's
   scheduled check is more than 30 minutes late (`OVERDUE_MS`, twice the shortest
@@ -711,8 +713,8 @@ and says nothing. Web with the extension closed gets nothing until a device open
   the last row of a list that has articles is that full-width "Refresh" bar,
   tappable anywhere across it, that checks the view's feeds as pulling down does;
   while they are checked it keeps its label, is disabled and its icon turns (still
-  when the browser turns motion off). A list with no articles shows only a line of
-  text, with no picture.
+  when the browser turns motion off). A list with no articles shows only an
+  empty tray in thin gray outline, read out as "Nothing here".
 - **Sidebar:** a brand header (the icon and "Reader") stays in place while the
   sidebar collapses to an icon strip, which opens over the list when hovered; icons
   and rows keep their positions so the change is a smooth width and fade.

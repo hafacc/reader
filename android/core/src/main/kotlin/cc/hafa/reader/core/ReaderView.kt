@@ -57,6 +57,8 @@ data class ReaderState(
     val heldEntries: Set<String>? = null,
     /** Ids of the feeds the sidebar may list, held like [heldEntries]; null lets every feed in. */
     val heldFeeds: Set<String>? = null,
+    /** Times the loading screen has let the person in, each settling the lists; see [covers]. */
+    val letIns: Int = 0,
     /** Imports whose feeds are being checked for the first time. */
     val importing: Int = 0,
     /**
@@ -67,13 +69,6 @@ data class ReaderState(
     val frozenList: FrozenList? = null,
     /** Refreshes the person asked for that have ended; the list goes back to its top at each. */
     val refreshesEnded: Int = 0,
-    /**
-     * Whether a refresh the person asked for settled the list last and the
-     * checks it did not wait for are still going, so it holds even while it
-     * shows nothing: what those checks bring lands after it ends and waits for
-     * the list to be next settled.
-     */
-    val refreshSettled: Boolean = false,
 ) {
     /** Whether feeds are being checked now. */
     val refreshing: Boolean get() = refreshCount > 0
