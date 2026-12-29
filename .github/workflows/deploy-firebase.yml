@@ -1,0 +1,40 @@
+# Publish main's Firestore rules, indexes and expiry policies to Firebase; started by hand.
+#
+# Signs in with Workload Identity Federation, so no key is stored: Google accepts only this
+# repository's main branch. Variables: GCP_WORKLOAD_IDENTITY_PROVIDER and
+# GCP_DEPLOY_SERVICE_ACCOUNT (setup in firebase/README.md).
+name: deploy-firebase
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-firebase
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # sign in to Google Cloud
+    steps:
+      - name: only from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::run this workflow on main"
+          exit 1
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      # --before holds its dependencies to that date too; move both together, to a week ago or more
+      - run: npm install --global --before=2026-12-21 firebase-tools@16.0.1
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+      # without --force, an index or field setting missing from the file is reported, not deleted
+      - run: firebase deploy --project hafa-reader --non-interactive --only firestore:rules,firestore:indexes

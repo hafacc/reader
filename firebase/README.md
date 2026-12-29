@@ -10,6 +10,7 @@ and indexes deployed. Still to do:
 - Budget alerts (step 10).
 - The Play app signing key's SHA-1 on the Android app (step 6), once the app is
   in the Play Console.
+- Deploying from GitHub (its section below).
 
 The steps below are also how to set the project up again.
 
@@ -37,7 +38,10 @@ The steps below are also how to set the project up again.
    **iPhone:** add the Apple app `cc.hafa.reader` and copy its ids into
    `apple/App/Shared/Sync/SyncConfig.swift`, as described under Sync setup in
    `apple/README.md`.
-7. **Deploy the rules** from the repository root, where `firebase.json` is:
+7. **Deploy the rules and indexes** by running
+   [`deploy-firebase`](https://github.com/hafacc/reader/actions/workflows/deploy-firebase.yml)
+   on `main`, once "Deploying from GitHub" below is set up. Or by hand from the
+   repository root, where `firebase.json` is:
 
    ```sh
    npm install -g firebase-tools   # or: bunx firebase-tools
@@ -63,9 +67,76 @@ The steps below are also how to set the project up again.
     entries, and bodies uploaded under it, with `expireAt`. The time-to-live
     policies on that field, for the `entries` and `bodies` collection groups,
     are declared in `firestore.indexes.json` and created by
-    `firebase deploy --only firestore`. Firestore then deletes expired
+    the deploy in step 7. Firestore then deletes expired
     documents from the account only; copies on devices stay. Check them at
     https://console.firebase.google.com/project/hafa-reader/firestore/databases/-default-/ttl.
+
+## Deploying from GitHub
+
+The `deploy-firebase` workflow publishes `main`'s rules, indexes and
+time-to-live policies. It deletes nothing: an index or field setting that is in
+the project but not in `firestore.indexes.json` is only reported, and is removed
+by hand with `firebase deploy --only firestore:indexes --force`.
+
+It signs in with Workload Identity Federation, so there is no key to store.
+Set it up once, in one terminal, as an owner of the project (`gcloud auth
+login`) and with `gh` signed in:
+
+1. Turn on the APIs, and look up the two numbers the rest uses. GitHub's
+   repository id is used instead of the name because a name can be taken over
+   by someone else after a rename or deletion.
+
+   ```sh
+   PROJECT=hafa-reader
+   DEPLOYER=firestore-deployer@$PROJECT.iam.gserviceaccount.com
+   gcloud services enable iam.googleapis.com iamcredentials.googleapis.com \
+     sts.googleapis.com cloudresourcemanager.googleapis.com \
+     serviceusage.googleapis.com firestore.googleapis.com \
+     firebaserules.googleapis.com --project=$PROJECT
+   PROJECT_NUMBER=$(gcloud projects describe $PROJECT --format='value(projectNumber)')
+   REPOSITORY_ID=$(gh api repos/hafacc/reader --jq .id)
+   echo "$PROJECT_NUMBER $REPOSITORY_ID"
+   ```
+
+   Go on only if the last line prints two numbers.
+2. Create the service account the workflow acts as, and the pool and provider
+   that let in this repository's `main` and nothing else:
+
+   ```sh
+   gcloud iam service-accounts create firestore-deployer --project=$PROJECT \
+     --display-name="Firestore deploys from GitHub"
+   gcloud iam workload-identity-pools create github --project=$PROJECT \
+     --location=global --display-name="GitHub Actions"
+   gcloud iam workload-identity-pools providers create-oidc reader-main \
+     --project=$PROJECT --location=global --workload-identity-pool=github \
+     --issuer-uri=https://token.actions.githubusercontent.com \
+     --attribute-mapping="google.subject=assertion.sub,attribute.repository_id=assertion.repository_id" \
+     --attribute-condition="assertion.repository_id == '$REPOSITORY_ID' && assertion.ref == 'refs/heads/main'"
+   ```
+3. Let the repository act as the service account, and give the account its three
+   roles: publish rules, manage indexes and time-to-live policies, and see that
+   the APIs are on and call them as this project.
+
+   ```sh
+   gcloud iam service-accounts add-iam-policy-binding $DEPLOYER --project=$PROJECT \
+     --role=roles/iam.workloadIdentityUser \
+     --member="principalSet://iam.googleapis.com/projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github/attribute.repository_id/$REPOSITORY_ID"
+   for role in firebaserules.admin datastore.indexAdmin serviceusage.serviceUsageConsumer; do
+     gcloud projects add-iam-policy-binding $PROJECT --condition=None \
+       --member="serviceAccount:$DEPLOYER" --role="roles/$role"
+   done
+   ```
+4. Print the two values, and add each with "New repository variable" at
+   <https://github.com/hafacc/reader/settings/variables/actions>. They are names,
+   not secrets.
+
+   ```sh
+   echo "GCP_WORKLOAD_IDENTITY_PROVIDER: projects/$PROJECT_NUMBER/locations/global/workloadIdentityPools/github/providers/reader-main"
+   echo "GCP_DEPLOY_SERVICE_ACCOUNT: $DEPLOYER"
+   ```
+5. Wait five minutes for Google to apply the access, then run the workflow from
+   <https://github.com/hafacc/reader/actions/workflows/deploy-firebase.yml> on
+   `main`.
 
 ## What is stored
 
