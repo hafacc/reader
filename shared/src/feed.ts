@@ -1,5 +1,7 @@
+import { ALL_ENTITIES } from "@nodable/entities";
 import { XMLParser } from "fast-xml-parser";
 import { upgradedAddress } from "./address.ts";
+import { closedMarkup } from "./markup.ts";
 import {
   type CandidateSize,
   candidateSize,
@@ -123,6 +125,9 @@ const NAMED_ENTITIES: Record<string, string> = {
   nbsp: " ",
 };
 
+// where the markup of an XHTML title is put, beside the title the parser split into nodes
+const XHTML_TITLE = "xhtmlTitle";
+
 const MAX_CODE_POINT = 0x10_ff_ff;
 
 const HTML_ESCAPES: Record<string, string> = {
@@ -177,9 +182,49 @@ function displayText(value: unknown): string {
 
 /** Text of an HTML snippet with tags removed and common entities decoded. */
 function plainText(html: string): string {
-  return decodeEntities(html.replace(TAG_PATTERN, " "))
+  const closed = closedMarkup(html);
+  const words = closed.replace(TAG_PATTERN, " ") + html.slice(closed.length);
+  return decodeEntities(words).replace(/\s+/gu, " ").trim();
+}
+
+const HTML_ENTITY_PATTERN = /&(?<name>[a-z][a-z\d]*);/giu;
+// tags a browser starts a new line at; the words around any other stay together
+const BREAK_TAG_PATTERN =
+  /<\/?(?:br|p|div|li|ul|ol|h[1-6]|tr|td|th)(?![a-z\d-])[^>]*>/giu;
+// a `<` in running text, as in "a < b", starts no tag
+const HTML_TAG_PATTERN = /<[a-z/!?][^>]*>/giu;
+
+/** What a title given as HTML reads as: its markup removed and every named character decoded. */
+function htmlTitle(html: string): string {
+  const closed = closedMarkup(html);
+  const words =
+    closed.replace(BREAK_TAG_PATTERN, " ").replace(HTML_TAG_PATTERN, "") +
+    html.slice(closed.length);
+  return decodeCharacterReferences(words)
+    .replace(
+      HTML_ENTITY_PATTERN,
+      (match, name: string) =>
+        NAMED_ENTITIES[name.toLowerCase()] ?? ALL_ENTITIES[name] ?? match,
+    )
     .replace(/\s+/gu, " ")
     .trim();
+}
+
+/**
+ * The title of an Atom feed or entry as shown, by its `type`: markup given as
+ * HTML or XHTML is removed, while plain text that mentions a tag stays as
+ * written.
+ */
+function atomTitle(node: Node): string {
+  const title = list(node["title"]).find((value) => text(value) !== "");
+  const kind = isNode(title) ? title["@_type"] : "";
+  let shown = displayText(title);
+  if (kind === "html") {
+    shown = htmlTitle(text(title));
+  } else if (kind === "xhtml") {
+    shown = htmlTitle(text(node[XHTML_TITLE])) || shown;
+  }
+  return shown;
 }
 
 /** An article's categories and the scheme of each, at the same index. */
@@ -315,7 +360,9 @@ function imageAttributes(tag: string): Map<string, string> {
  * `src` winning ties.
  */
 function firstImage(html: string, base: string): LeadCandidate {
-  const attributes = imageAttributes(IMAGE_TAG.exec(html)?.[0] ?? "");
+  const attributes = imageAttributes(
+    IMAGE_TAG.exec(closedMarkup(html))?.[0] ?? "",
+  );
   const declaredWidth = pixels(attributes.get("width") ?? "");
   const source = attributes.get("src") ?? "";
   const resolvedSource = source === "" ? "" : upgradedAddress(source, base);
@@ -475,7 +522,7 @@ function parseRssItem(item: Node, base: string): FeedEntry {
 function parseAtomEntry(entry: Node, base: string): FeedEntry {
   const link = upgradedAddress(atomHref(list(entry.link)), base);
   const title = text(entry.title);
-  const shownTitle = displayText(entry.title);
+  const shownTitle = atomTitle(entry);
   const media = mediaDescription(entry, true);
   const html =
     atomContent(list(entry.content)) || text(entry.summary) || media.html;
@@ -555,20 +602,109 @@ function parseJsonFeed(source: Node, base: string): ParsedFeed {
   };
 }
 
-// Atom content and summary given as XHTML, whose markup the parser would split into nodes.
-const XHTML_PATTERN =
-  /(?<open><(?<tag>(?:[\w-]+:)?(?:content|summary))\b(?:[^>/]|\/(?!>))*>)(?<inner>[\s\S]*?)(?<close><\/\k<tag>\s*>)/gu;
+// Atom text given as XHTML, whose markup the parser would split into nodes.
+const XHTML_START = /<(?<tag>(?:[\w-]+:)?(?:content|summary|title))\b/gu;
+const XHTML_END = /<\/(?<tag>(?:[\w-]+:)?(?:content|summary|title))\s*>/gu;
+const TITLE_START_PATTERN = /^<(?:[\w-]+:)?title\b/u;
 const XHTML_TYPE_PATTERN = /\btype\s*=\s*["']xhtml["']/u;
 
-/** Wrap XHTML content in CDATA so it reaches the entry as HTML text. */
+/** The end tags of one name in order, and how many of them were passed. */
+interface EndTags {
+  tags: { start: number; end: number }[];
+  passed: number;
+}
+
+/** The end tags of each name. */
+function endTags(source: string): Map<string, EndTags> {
+  const found = new Map<string, EndTags>();
+  for (const match of source.matchAll(XHTML_END)) {
+    const name = match.groups?.["tag"] ?? "";
+    const ends = found.get(name) ?? { tags: [], passed: 0 };
+    ends.tags.push({ start: match.index, end: match.index + match[0].length });
+    found.set(name, ends);
+  }
+  return found;
+}
+
+/** The first of the end tags after a position, which never moves back. */
+function endAfter(
+  ends: EndTags | undefined,
+  position: number,
+): { start: number; end: number } | undefined {
+  if (ends !== undefined) {
+    while ((ends.tags[ends.passed]?.start ?? position) < position) {
+      ends.passed += 1;
+    }
+  }
+  return ends?.tags[ends.passed];
+}
+
+/** Where an element starts, its content starts and ends, and what follows it starts. */
+interface XhtmlElement {
+  start: number;
+  inner: number;
+  end: number;
+  next: number;
+}
+
+/** Where the content, summary and title elements lie. */
+function xhtmlElements(source: string): XhtmlElement[] {
+  const found: XhtmlElement[] = [];
+  const ends = endTags(source);
+  let inner = 0;
+  XHTML_START.lastIndex = 0;
+  let match = XHTML_START.exec(source);
+  while (match !== null) {
+    const named = XHTML_START.lastIndex;
+    if (inner <= named) {
+      inner = source.indexOf(">", named) + 1 || Number.POSITIVE_INFINITY;
+    }
+    // one that closes itself holds nothing
+    const closed = inner > named + 1 && source[inner - 2] === "/";
+    const end = closed
+      ? undefined
+      : endAfter(ends.get(match.groups?.["tag"] ?? ""), inner);
+    if (end !== undefined) {
+      found.push({
+        start: match.index,
+        inner,
+        end: end.start,
+        next: end.end,
+      });
+      XHTML_START.lastIndex = end.end;
+    }
+    match = XHTML_START.exec(source);
+  }
+  return found;
+}
+
+/**
+ * Wrap XHTML content in CDATA so it reaches the entry as HTML text. A title
+ * stays as it was, since an entry with no id or link is known by it, and its
+ * markup goes beside it. End tags are found once, not from each start tag, so
+ * the time taken grows no faster than the text.
+ */
 function protectXhtml(source: string): string {
-  return source.replace(
-    XHTML_PATTERN,
-    (match, open: string, _tag: string, inner: string, close: string) =>
-      XHTML_TYPE_PATTERN.test(open) && !inner.includes("<![CDATA[")
-        ? `${open}<![CDATA[${inner}]]>${close}`
-        : match,
-  );
+  const parts: string[] = [];
+  let copied = 0;
+  for (const { start, inner, end, next } of xhtmlElements(source)) {
+    const markup = source.slice(inner, end);
+    const open = source.slice(start, inner);
+    if (XHTML_TYPE_PATTERN.test(open) && !markup.includes("<![CDATA[")) {
+      if (TITLE_START_PATTERN.test(open)) {
+        parts.push(
+          source.slice(copied, next),
+          `<${XHTML_TITLE}><![CDATA[${markup}]]></${XHTML_TITLE}>`,
+        );
+        copied = next;
+      } else {
+        parts.push(source.slice(copied, inner), `<![CDATA[${markup}]]>`);
+        copied = end;
+      }
+    }
+  }
+  parts.push(source.slice(copied));
+  return parts.join("");
 }
 
 function parseXml(source: string, feedUrl: string): ParsedFeed {
@@ -603,7 +739,7 @@ function parseXml(source: string, feedUrl: string): ParsedFeed {
     };
   } else if (isNode(atom)) {
     result = {
-      title: displayText(atom.title),
+      title: atomTitle(atom),
       siteUrl: upgradedAddress(atomHref(list(atom.link)), feedUrl),
       iconUrl: upgradedAddress(text(atom.icon) || text(atom.logo), feedUrl),
       entries: list(atom.entry)

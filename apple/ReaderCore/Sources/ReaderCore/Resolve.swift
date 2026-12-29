@@ -1,8 +1,9 @@
 import Foundation
 
 private let linkTagPattern = Pattern("<link\\b[^>]*>", ignoreCase: true)
+// a name is looked for only where one starts, not again from each of its letters
 private let attributePattern = Pattern(
-  "([A-Za-z0-9_:-]+)[ \\t\\n\\u000B\\f\\r]*=[ \\t\\n\\u000B\\f\\r]*"
+  "(?<![A-Za-z0-9_:-])([A-Za-z0-9_:-]+)[ \\t\\n\\u000B\\f\\r]*=[ \\t\\n\\u000B\\f\\r]*"
     + "(?:\"([^\"]*)\"|'([^']*)'|([^ \\t\\n\\u000B\\f\\r\"'<>`]+))")
 private let feedTypes = [
   "application/rss+xml",
@@ -176,7 +177,9 @@ private func feedLinkOf(_ tag: String, _ base: String) -> String? {
 
 /// Feed addresses a web page announces in its head.
 public func discoverFeedLinks(_ html: String, base: String) -> [String] {
-  linkTagPattern.allMatches(in: html).compactMap { match in feedLinkOf(match.value, base) }
+  linkTagPattern.allMatches(in: closedMarkup(html)).compactMap { match in
+    feedLinkOf(match.value, base)
+  }
 }
 
 private func iconRank(_ rel: [String]) -> Double {
@@ -207,7 +210,7 @@ private func iconAddress(_ tag: String, _ base: String) -> (String, Double)? {
 /// then icons, with the SVG ones ahead of the rest.
 public func discoverIconLinks(_ html: String, base: String) -> [String] {
   var seen = Set<String>()
-  return linkTagPattern.allMatches(in: html)
+  return linkTagPattern.allMatches(in: closedMarkup(html))
     .compactMap { match in iconAddress(match.value, base) }
     .stableSorted { first, second in first.1 < second.1 }
     .map { href, _ in href }

@@ -1,10 +1,17 @@
 // a srcset candidate: its address after any separators, then descriptors up to a comma
 const CANDIDATE_START = /[\s,]*(?<address>\S+)/uy;
 const DESCRIPTORS = /(?<descriptors>[^,]*),?/uy;
-const TRAILING_COMMAS = /,+$/u;
 const WIDTH_DESCRIPTOR = /^(?<width>\d+)w$/iu;
 const DENSITY_DESCRIPTOR = /^(?<density>\d+(?:\.\d+)?|\.\d+)x$/iu;
 const WHITESPACE = /\s+/u;
+
+function withoutTrailingCommas(address: string): string {
+  let end = address.length;
+  while (address[end - 1] === ",") {
+    end -= 1;
+  }
+  return address.slice(0, end);
+}
 
 /** One picture offered by a `srcset`. */
 export interface SrcsetCandidate {
@@ -29,7 +36,7 @@ export function srcsetCandidates(srcset: string): SrcsetCandidate[] {
     let descriptors = "";
     position = CANDIDATE_START.lastIndex;
     if (address.endsWith(",")) {
-      address = address.replace(TRAILING_COMMAS, "");
+      address = withoutTrailingCommas(address);
     } else {
       DESCRIPTORS.lastIndex = position;
       descriptors = (

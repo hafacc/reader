@@ -260,6 +260,97 @@
           }
         ]
       }
+    },
+    {
+      "input": {
+        "file": "atom-titles.xml",
+        "feedUrl": "https://titles.example.org/feed.xml"
+      },
+      "output": {
+        "title": "Café Notes",
+        "siteUrl": "https://titles.example.org/",
+        "iconUrl": "",
+        "entries": [
+          {
+            "guid": "html",
+            "title": "A bold café",
+            "url": "",
+            "published": 0,
+            "author": "",
+            "imageUrl": "",
+            "summary": "",
+            "categories": [],
+            "categorySchemes": [],
+            "sourceUrl": "",
+            "html": ""
+          },
+          {
+            "guid": "html-cdata",
+            "title": "café, R&D if 3 < 5 ’til ½",
+            "url": "",
+            "published": 0,
+            "author": "",
+            "imageUrl": "",
+            "summary": "",
+            "categories": [],
+            "categorySchemes": [],
+            "sourceUrl": "",
+            "html": ""
+          },
+          {
+            "guid": "text",
+            "title": "The <b> tag &amp; its uses",
+            "url": "",
+            "published": 0,
+            "author": "",
+            "imageUrl": "",
+            "summary": "",
+            "categories": [],
+            "categorySchemes": [],
+            "sourceUrl": "",
+            "html": ""
+          },
+          {
+            "guid": "untyped",
+            "title": "What <br> does",
+            "url": "",
+            "published": 0,
+            "author": "",
+            "imageUrl": "",
+            "summary": "",
+            "categories": [],
+            "categorySchemes": [],
+            "sourceUrl": "",
+            "html": ""
+          },
+          {
+            "guid": "xhtml",
+            "title": "Tea and biscuits < cake",
+            "url": "",
+            "published": 0,
+            "author": "",
+            "imageUrl": "",
+            "summary": "",
+            "categories": [],
+            "categorySchemes": [],
+            "sourceUrl": "",
+            "html": ""
+          },
+          {
+            "guid": "<b>No</b> id or link",
+            "title": "No id or link",
+            "url": "",
+            "published": 1791187200000,
+            "author": "",
+            "imageUrl": "",
+            "summary": "",
+            "categories": [],
+            "categorySchemes": [],
+            "sourceUrl": "",
+            "html": ""
+          }
+        ]
+      }
     }
   ]
 }

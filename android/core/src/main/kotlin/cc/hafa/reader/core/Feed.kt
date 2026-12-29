@@ -11,6 +11,7 @@ import kotlinx.serialization.json.longOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Entities
 import org.jsoup.parser.Parser
 import kotlin.math.abs
 
@@ -84,15 +85,47 @@ private fun codePointOr(code: Long?, fallback: String): String =
         fallback
     }
 
+/**
+ * The text up to its last `>`, for finding tags in: one that starts after it
+ * never ends, and each such start would search the whole rest in vain.
+ */
+internal fun closedMarkup(html: String): String = html.substring(0, html.lastIndexOf('>') + 1)
+
+private fun withoutTags(html: String): String {
+    val closed = closedMarkup(html)
+    return closed.replace(TAG_PATTERN, " ") + html.substring(closed.length)
+}
+
 /** Text of an HTML snippet with tags removed and common entities decoded. */
 fun plainText(html: String): String =
-    html
-        .replace(TAG_PATTERN, " ")
+    withoutTags(html)
         .replace(DECIMAL_PATTERN) { match -> codePointOr(match.groupValues[1].toLongOrNull(), match.value) }
         .replace(HEX_PATTERN) { match -> codePointOr(match.groupValues[1].toLongOrNull(16), match.value) }
         .replace(NAMED_PATTERN) { match -> NAMED_ENTITIES[match.groupValues[1].lowercase()] ?: match.value }
         .replace(JS_SPACE_RUN, " ")
         .let(::jsTrim)
+
+private val HTML_ENTITY_PATTERN = Regex("&([a-z][a-z\\d]*);", RegexOption.IGNORE_CASE)
+
+// tags a browser starts a new line at; the words around any other stay together
+private val BREAK_TAG_PATTERN =
+    Regex("</?(?:br|p|div|li|ul|ol|h[1-6]|tr|td|th)(?![a-z\\d-])[^>]*>", RegexOption.IGNORE_CASE)
+
+// a `<` in running text, as in "a < b", starts no tag
+private val HTML_TAG_PATTERN = Regex("<[a-z/!?][^>]*>", RegexOption.IGNORE_CASE)
+
+/** What a title given as HTML reads as: its markup removed and every named character decoded. */
+private fun htmlTitle(html: String): String {
+    val closed = closedMarkup(html)
+    val words = closed.replace(BREAK_TAG_PATTERN, " ").replace(HTML_TAG_PATTERN, "") + html.substring(closed.length)
+    return displayText(words)
+        .replace(HTML_ENTITY_PATTERN) { match ->
+            val name = match.groupValues[1]
+            NAMED_ENTITIES[name.lowercase()] ?: Entities.getByName(name).ifEmpty { match.value }
+        }
+        .replace(JS_SPACE_RUN, " ")
+        .let(::jsTrim)
+}
 
 /** An address resolved against a base, kept only when it is a web address. */
 internal fun resolveWebAddress(address: String, base: String): String =
@@ -182,7 +215,7 @@ private fun widestLead(candidates: List<LeadCandidate>): String {
  * `src` winning ties.
  */
 private fun firstImage(html: String, base: String): LeadCandidate {
-    val tag = IMAGE_TAG.find(html)?.value ?: ""
+    val tag = IMAGE_TAG.find(closedMarkup(html))?.value ?: ""
     val attributes = mutableMapOf<String, String>()
     for (match in IMAGE_ATTRIBUTE.findAll(tag)) {
         val value = match.groups[2]?.value ?: match.groups[3]?.value ?: match.groups[4]?.value ?: ""
@@ -342,6 +375,20 @@ private fun atomContent(entry: Element): String =
 private fun atomSummary(entry: Element): String =
     childrenNamed(entry, "summary").map(::atomText).firstOrNull { part -> part.isNotEmpty() } ?: ""
 
+/**
+ * The title of an Atom feed or entry as shown, by its `type`: markup given as
+ * HTML or XHTML is removed, while plain text that mentions a tag stays as
+ * written.
+ */
+private fun atomTitle(parent: Element): String {
+    val title = childrenNamed(parent, "title").firstOrNull { candidate -> textOf(candidate).isNotEmpty() }
+    return when (title?.attr("type")) {
+        null -> ""
+        "html", "xhtml" -> htmlTitle(atomText(title))
+        else -> displayText(textOf(title))
+    }
+}
+
 private fun parseAtomEntry(entry: Element, base: String): FeedEntry {
     val link = atomLink(childrenNamed(entry, "link"), base)
     val title = childText(entry, "title")
@@ -353,7 +400,7 @@ private fun parseAtomEntry(entry: Element, base: String): FeedEntry {
     val categories = categoryNames(childrenNamed(entry, "category"), "scheme")
     return FeedEntry(
         guid = childText(entry, "id").ifEmpty { link }.ifEmpty { title },
-        title = displayText(title).ifEmpty { link },
+        title = atomTitle(entry).ifEmpty { link },
         url = link,
         published = published,
         author = if (author == null) "" else displayText(childText(author, "name")),
@@ -476,7 +523,7 @@ private fun parseXml(source: String, feedUrl: String): ParsedFeed {
         )
     } else if (atom != null) {
         ParsedFeed(
-            title = displayText(childText(atom, "title")),
+            title = atomTitle(atom),
             siteUrl = atomLink(childrenNamed(atom, "link"), feedUrl),
             iconUrl = resolveWebAddress(childText(atom, "icon").ifEmpty { childText(atom, "logo") }, feedUrl),
             entries = childrenNamed(atom, "entry").map { entry -> parseAtomEntry(entry, feedUrl) },

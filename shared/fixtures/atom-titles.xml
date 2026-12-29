@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title type="html">Caf&amp;eacute; &lt;i&gt;Notes&lt;/i&gt;</title>
+  <link rel="alternate" href="https://titles.example.org/"/>
+  <entry>
+    <title type="html">A &lt;b&gt;bold&lt;/b&gt; caf&amp;eacute;</title>
+    <id>html</id>
+  </entry>
+  <entry>
+    <title type="html"><![CDATA[caf<em>&eacute;</em>, <a href="/x">R&amp;D</a><br/>if 3 &lt; 5 &#8217;til &frac12;]]></title>
+    <id>html-cdata</id>
+  </entry>
+  <entry>
+    <title type="text">The &lt;b&gt; tag &amp;amp; its uses</title>
+    <id>text</id>
+  </entry>
+  <entry>
+    <title>What &lt;br&gt; does</title>
+    <id>untyped</id>
+  </entry>
+  <entry>
+    <title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">Tea <b>and</b> bis<i>cuits</i> &lt; cake</div></title>
+    <id>xhtml</id>
+  </entry>
+  <entry>
+    <title type="html">&lt;b&gt;No&lt;/b&gt; id or link</title>
+    <published>2026-10-05T08:00:00Z</published>
+  </entry>
+</feed>

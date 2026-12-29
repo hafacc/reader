@@ -132,11 +132,48 @@ private func decodeNamed(_ text: String) -> String {
   }
 }
 
+/// The text up to its last `>`, for finding tags in: one that starts after it never ends, and each
+/// such start would search the whole rest in vain.
+func closedMarkup(_ html: String) -> String {
+  String(html[..<closedEnd(html)])
+}
+
+// by code unit, since a mark after a `>` joins it to one character
+private func closedEnd(_ html: String) -> String.Index {
+  html.utf16.lastIndex(of: 0x3E).map { last in html.utf16.index(after: last) } ?? html.startIndex
+}
+
+private func withoutTags(_ html: String) -> String {
+  let end = closedEnd(html)
+  return tagPattern.replacing(in: String(html[..<end]), with: " ") + html[end...]
+}
+
 /// Text of an HTML snippet with tags removed and common entities decoded.
 public func plainText(_ html: String) -> String {
   jsTrim(
     collapseJsSpace(
-      decodeNamed(decodeHex(decodeDecimal(tagPattern.replacing(in: html, with: " "))))))
+      decodeNamed(decodeHex(decodeDecimal(withoutTags(html))))))
+}
+
+private let htmlEntityPattern = Pattern("&([a-z][a-z0-9]*);", ignoreCase: true)
+// tags a browser starts a new line at; the words around any other stay together
+private let breakTagPattern = Pattern(
+  "</?(?:br|p|div|li|ul|ol|h[1-6]|tr|td|th)(?![a-z0-9-])[^>]*>", ignoreCase: true)
+// a `<` in running text, as in "a < b", starts no tag
+private let htmlTagPattern = Pattern("<[a-z/!?][^>]*>", ignoreCase: true)
+
+/// What a title given as HTML reads as: its markup removed and every named character decoded.
+private func htmlTitle(_ html: String) -> String {
+  let end = closedEnd(html)
+  let broken = breakTagPattern.replacing(in: String(html[..<end]), with: " ")
+  let words = htmlTagPattern.replacing(in: broken, with: "") + html[end...]
+  let decoded = htmlEntityPattern.replacing(in: displayText(words)) { match in
+    let name = match.group(1)
+    return namedEntities[name.lowercased()]
+      ?? Entities.EscapeMode.extended.codepointForName(name).map { scalar in String(scalar) }
+      ?? match.value
+  }
+  return jsTrim(collapseJsSpace(decoded))
 }
 
 /// An address resolved against a base, kept only when it is a web address.
@@ -237,7 +274,7 @@ private func widestLead(_ candidates: [LeadCandidate]) -> String {
 /// The first `img` of article HTML as a lead candidate: the largest of its `src` and `srcset`
 /// candidates (`width` turns densities into widths), the `src` winning ties.
 private func firstImage(_ html: String, _ base: String) -> LeadCandidate {
-  let tag = imageTag.firstMatch(in: html)?.value ?? ""
+  let tag = imageTag.firstMatch(in: closedMarkup(html))?.value ?? ""
   var attributes: [String: String] = [:]
   for match in imageAttribute.allMatches(in: tag) {
     let value = match.groups[2] ?? match.groups[3] ?? match.groups[4] ?? ""
@@ -438,6 +475,19 @@ private func atomSummary(_ entry: Element) -> String {
   childrenNamed(entry, "summary").lazy.map(atomText).first { part in !part.isEmpty } ?? ""
 }
 
+/// The title of an Atom feed or entry as shown, by its `type`: markup given as HTML or XHTML is
+/// removed, while plain text that mentions a tag stays as written.
+private func atomTitle(_ parent: Element) -> String {
+  let title = childrenNamed(parent, "title").first { candidate in !textOf(candidate).isEmpty }
+  guard let title else {
+    return ""
+  }
+  return switch try? title.attr("type") {
+  case "html", "xhtml": htmlTitle(atomText(title))
+  default: displayText(textOf(title))
+  }
+}
+
 private func parseAtomEntry(_ entry: Element, _ base: String) -> FeedEntry {
   let link = atomLink(childrenNamed(entry, "link"), base)
   let title = childText(entry, "title")
@@ -449,7 +499,7 @@ private func parseAtomEntry(_ entry: Element, _ base: String) -> FeedEntry {
   let categories = categoryNames(childrenNamed(entry, "category"), "scheme")
   return FeedEntry(
     guid: orElse(orElse(childText(entry, "id"), link), title),
-    title: orElse(displayText(title), link),
+    title: orElse(atomTitle(entry), link),
     url: link,
     published: published,
     author: author.map { found in displayText(childText(found, "name")) } ?? "",
@@ -675,7 +725,7 @@ private func parseXml(_ source: String, _ feedUrl: String) throws -> ParsedFeed 
     )
   } else if let atom {
     return ParsedFeed(
-      title: displayText(childText(atom, "title")),
+      title: atomTitle(atom),
       siteUrl: atomLink(childrenNamed(atom, "link"), feedUrl),
       iconUrl: resolveWebAddress(
         orElse(childText(atom, "icon"), childText(atom, "logo")), feedUrl),

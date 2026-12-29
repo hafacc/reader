@@ -4,7 +4,8 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private val LINK_TAG_PATTERN = Regex("<link\\b[^>]*>", RegexOption.IGNORE_CASE)
-private val ATTRIBUTE_PATTERN = Regex("([\\w:-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'<>`]+))")
+// a name is looked for only where one starts, not again from each of its letters
+private val ATTRIBUTE_PATTERN = Regex("(?<![\\w:-])([\\w:-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'<>`]+))")
 private val FEED_TYPES = listOf(
     "application/rss+xml",
     "application/atom+xml",
@@ -156,7 +157,7 @@ private fun feedLinkOf(tag: String, base: String): String? {
 
 /** Feed addresses a web page announces in its head. */
 fun discoverFeedLinks(html: String, base: String): List<String> =
-    LINK_TAG_PATTERN.findAll(html).mapNotNull { match -> feedLinkOf(match.value, base) }.toList()
+    LINK_TAG_PATTERN.findAll(closedMarkup(html)).mapNotNull { match -> feedLinkOf(match.value, base) }.toList()
 
 private fun iconRank(rel: List<String>): Double =
     if ("apple-touch-icon" in rel) {
@@ -190,7 +191,7 @@ private fun iconAddress(tag: String, base: String): Pair<String, Double>? {
  * (large and sharp), then icons, with the SVG ones ahead of the rest.
  */
 fun discoverIconLinks(html: String, base: String): List<String> =
-    LINK_TAG_PATTERN.findAll(html)
+    LINK_TAG_PATTERN.findAll(closedMarkup(html))
         .mapNotNull { match -> iconAddress(match.value, base) }
         .sortedBy { (_, rank) -> rank }
         .map { (href, _) -> href }
