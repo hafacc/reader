@@ -3,17 +3,11 @@ import Testing
 
 @testable import ReaderCore
 
-/// The repo's `shared/fixtures`, the cases web and Android pass too.
-let sharedFixtures = URL(fileURLWithPath: #filePath)
-  .deletingLastPathComponent()  // ReaderCoreTests
-  .deletingLastPathComponent()  // Tests
-  .deletingLastPathComponent()  // ReaderCore
-  .deletingLastPathComponent()  // apple
-  .deletingLastPathComponent()  // repo root
-  .appendingPathComponent("shared/fixtures")
+/// The repo's `shared/fixtures`, the cases web and Android pass too, copied into the test bundle.
+let sharedFixtures = Bundle.module.resourceURL!.appendingPathComponent("fixtures")
 
-/// The repo's `shared/policy`, the policies as the apps show them.
-let sharedPolicy = sharedFixtures.deletingLastPathComponent().appendingPathComponent("policy")
+/// The repo's `shared/policy`, the policies as the apps show them, copied into the test bundle.
+let sharedPolicy = Bundle.module.resourceURL!.appendingPathComponent("policy")
 
 /// The raw bytes of `shared/fixtures/<name>`.
 func fixtureData(_ name: String) throws -> Data {

@@ -45,6 +45,7 @@ jobs:
               - android/**
             apple:
               - apple/**
+              - android/app/src/main/res/font/** # the iOS app's fonts too
       - id: pick
         env:
           event: ${{ github.event_name }}
@@ -138,3 +139,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.apple == 'true'
     uses: ./.github/workflows/apple.yml
+    permissions:
+      contents: read
+      checks: read # see Xcode Cloud's test result

@@ -1,5 +1,6 @@
-# Test and build the iOS app. Run by build.yml when a change touches apple/ or shared/, and by
-# ios-cut.yml before it releases.
+# Check the iOS app: lint it here and take the result of its tests from Xcode Cloud, which runs them
+# because GitHub's Macs are often all taken. Run by build.yml when a change touches apple/ or
+# shared/, and by ios-cut.yml before it releases.
 name: apple
 
 on:
@@ -16,57 +17,80 @@ on:
 
 permissions:
   contents: read
+  checks: read # see Xcode Cloud's result
 
 jobs:
   apple:
     outputs:
       sha: ${{ steps.checkout.outputs.commit }}
-    runs-on: macos-26
-    defaults:
-      run:
-        working-directory: apple
+    runs-on: ubuntu-latest
+    timeout-minutes: 45 # past the wait's own limit, so that its message shows
     steps:
       - uses: actions/checkout@v7
         id: checkout
         with:
-          ref: ${{ inputs.ref }}
-      # pinned: each xcodegen release writes the project a little differently, so an unpinned
-      # one fails the check below whenever Homebrew moves on
-      - name: install xcodegen
+          # a pull request's own last commit, where Xcode Cloud puts its check; github.sha there is
+          # GitHub's merge of it into main
+          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0 # the wait below looks back through the history
+      # Swift's own image, pinned by digest: the swift format of Swift 6.4.4, as in Xcode 27.3
+      - name: lint
+        run: |
+          docker run --rm --volume "$PWD:/repo:ro" --workdir /repo/apple \
+            swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64 \
+            swift format lint --recursive --strict App ReaderTests ReaderCore/Sources ReaderCore/Tests ReaderCore/Package.swift
+      # Xcode Cloud's `tests` workflow starts only on a change to these paths, so the result that
+      # counts can be on an earlier commit: the newest tested one with the same files in them.
+      # Its file conditions must cover every path here, or this waits for a build that never comes
+      - name: wait for Xcode Cloud's tests
         env:
-          version: 2.46.0
-          sha256: 4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806
+          GH_TOKEN: ${{ github.token }}
+          commit: ${{ steps.checkout.outputs.commit }}
+          paths: apple shared/fixtures shared/policy android/app/src/main/res/font
+          check: "| tests | Test - iOS" # Xcode Cloud's name for it, after the product's
+          appear_seconds: 300
+          finish_seconds: 1800
+          poll_seconds: 30
         run: |
-          curl -fsSL "https://github.com/yonaskolb/XcodeGen/releases/download/$version/xcodegen.zip" -o "$RUNNER_TEMP/xcodegen.zip"
-          echo "$sha256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
-          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-      # Xcode Cloud builds the committed project, so it must be what project.yml generates
-      - name: check the project matches project.yml
-        run: |
-          xcodegen generate
-          # changed or untracked files alike
-          changed=$(git status --porcelain -- Reader.xcodeproj)
-          if [ -n "$changed" ]; then
-            echo "$changed"
-            echo "::error::Reader.xcodeproj is out of date: run xcodegen generate in apple/ and commit it."
-            exit 1
-          fi
-      - run: swift format lint --recursive --strict App ReaderTests ReaderCore/Sources ReaderCore/Tests ReaderCore/Package.swift
-      - run: swift test
-        working-directory: apple/ReaderCore
-      # an iPhone simulator on the newest iOS runtime the runner has, by id, since names change
-      # with each Xcode; runtime keys end in the version, as in ...SimRuntime.iOS-26-2
-      - name: pick a simulator
-        id: simulator
-        run: |
-          id=$(xcrun simctl list devices available --json |
-            jq -r '[.devices | to_entries[] | select(.key | contains("SimRuntime.iOS-"))
-              | (.key | capture("iOS-(?<v>[0-9-]+)$").v | split("-") | map(tonumber)) as $version
-              | .value[] | select(.name | startswith("iPhone")) | {version: $version, udid}]
-              | sort_by(.version) | last | .udid')
-          echo "id=$id" >> "$GITHUB_OUTPUT"
-      # the team's signing certificate isn't on the runner, and the tests don't need it
-      - env:
-          simulator: ${{ steps.simulator.outputs.id }}
-        run: xcodebuild test -project Reader.xcodeproj -scheme Reader -destination "id=$simulator" CODE_SIGNING_ALLOWED=NO
+          read -ra folders <<< "$paths"
+          candidates=$(git rev-list --first-parent "$commit" | while read -r candidate; do
+            git diff --quiet "$candidate" "$commit" -- "${folders[@]}" || break
+            echo "$candidate"
+          done)
+
+          while true; do
+            state=missing
+            for candidate in $candidates; do
+              # a failed call decides nothing; the next round may work
+              checks=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$candidate/check-runs?per_page=100" \
+                --jq '.check_runs[]') || { state=unknown; break; }
+              # a rebuild can leave the earlier check in place, so only the newest counts
+              state=$(jq -rs --arg check "$check" '
+                map(select(.app.name == "Xcode Cloud"
+                  and (.name | ascii_downcase | endswith($check | ascii_downcase))))
+                | max_by(.id)
+                | if . == null then "missing"
+                  elif .status != "completed" then "running"
+                  elif .conclusion == "success" then "passed"
+                  else "failed" end' <<< "$checks")
+              if [ "$state" != missing ]; then
+                break
+              fi
+            done
+            echo "${SECONDS}s: $state on $candidate"
+
+            if [ "$state" = passed ]; then
+              exit 0
+            # an earlier commit's failure stands only once this one has had time to start its own build
+            elif [ "$state" = failed ] && { [ "$candidate" = "$commit" ] || [ "$SECONDS" -ge "$appear_seconds" ]; }; then
+              echo "::error::Xcode Cloud's tests did not pass on $candidate. The check on that commit links to the build."
+              exit 1
+            elif [ "$state" = missing ] && [ "$SECONDS" -ge "$appear_seconds" ]; then
+              echo "::error::Xcode Cloud never tested $commit. Start its tests workflow for that branch or pull request in App Store Connect, then re-run this job."
+              exit 1
+            elif [ "$SECONDS" -ge "$finish_seconds" ]; then
+              echo "::error::No result from Xcode Cloud's tests on $candidate in $((finish_seconds / 60)) minutes. Once they have finished, re-run this job."
+              exit 1
+            fi
+            sleep "$poll_seconds"
+          done

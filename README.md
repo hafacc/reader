@@ -47,7 +47,7 @@ Run by hand from the Actions tab:
   a warning when Play refuses (an app that has not passed review yet). It needs the secrets
   `ANDROID_KEYSTORE` (the upload keystore, base64), `ANDROID_KEYSTORE_PASSWORD`,
   `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` and `PLAY_SERVICE_ACCOUNT_JSON`.
-- `ios-cut` tests the iPhone app, bumps `MARKETING_VERSION` in
+- `ios-cut` waits for Xcode Cloud's tests of the iPhone app, bumps `MARKETING_VERSION` in
   `apple/Config/Versions.xcconfig` and pushes it with an `ios-v*` tag, which
   Xcode Cloud archives and sends to TestFlight (`apple/README.md`).
 - `web-deploy` publishes `main` to GitHub Pages (Settings, Pages: source
