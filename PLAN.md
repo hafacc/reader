@@ -231,18 +231,30 @@ from a device.
    over its own period and a new feed is flat. The expected activity between two
    times is the integral of the three factors' product, in days, stepped hour by
    hour along UTC hours for up to 35 days, each later day counting as one; a flat
-   feed's activity is the elapsed days, and a model with no pattern is flat. It
+   feed's activity is the elapsed days, and a model with no pattern is flat. The
+   hour factor stays flat until the feed was watched for 3 days, the weekday one
+   for 14 and the date one for 62 (`beta` less the prior's, which fades to 3, 13
+   and 44 by then and settles near 87), so a busy feed whose first look covers
+   part of one day is not taken to post on that weekday alone; a first look that
+   spans months is trusted at once. It
    also remembers the most items the feed has shown at once (its window).
 
    That one model drives both the timer and refreshes. The next check is the
    longest wait whose expected activity keeps the chance that more new items
    appear than the window can show under 1 in 10,000, counting only half the
    window to allow for clumped posts, so a feed that posts only on weekdays sleeps
-   over the weekend and quiet hours are skipped. Waits range from 15 minutes to 7
-   days, never shorter than the site's `Retry-After` or `Cache-Control: max-age`,
+   over the weekend and quiet hours are skipped. Each check should also overlap
+   the one before it: when fewer than half (`OVERLAP_SHARE`) of the items the
+   shorter of the two could share are in both, the next wait is at most half the
+   time between them, and the shortest wait when none are; comparing with the
+   shorter list leaves alone a feed that only shows fewer items. When none of
+   several are in both, the model starts over from the new list as on a first
+   look, since how much was missed is unknown. Waits range
+   from 15 minutes to 7 days, never shorter than the site's `Retry-After` or `Cache-Control: max-age`,
    and a failing feed backs off from 15 minutes by doubling, or longer when the
-   site asks. Opening the app queues a check of every feed without showing
-   a refresh: the feeds past their due time first, waited for, then the rest
+   site asks; a check that gets no answer while the device has no network does
+   not count, nor does one the phone froze partway, and the feed stays due.
+   Opening the app queues a check of every feed without showing a refresh: the feeds past their due time first, waited for, then the rest
    by the chance below. The loading screen waits until the feeds past due are
    saved or 1 second has passed (`OPENING_WAIT_MS`), whichever is first, and
    not at all offline; the other checks go on behind it (the web sends
@@ -295,11 +307,62 @@ from a device.
    their own `updatedAt` and never sent back. Writes are batched (at most 500)
    and queued by Firestore's offline cache while offline.
 
-Background updates: the extension wakes on a timer (every 5 minutes); Android
-uses WorkManager (about every 15 minutes at best, often much less), and while
-its screen shows it checks due feeds every 5 minutes too, and at once on
-coming back to the app; iOS uses background app refresh (system
-decides). Web with the extension closed gets nothing until a device opens.
+Background updates: each client has one timer for all its feeds, aimed at the
+next feed to fall due. A run checks every due feed and takes along those due
+within the next hour that have gone at least half their wait (`wakeBatch`), so
+feeds falling due close together share one run. A failing feed is never taken
+along, nor one whose next check is not its model's own choice, which is told by
+working the wait out again from the stored model: the site asked for longer, or
+the last check overlapped too little. The extension uses one Chrome alarm, no
+sooner than 15 minutes after the last run (`nextWakeAt`), set again whenever its
+checks are done or the web app sends its feeds, and repeating every 15 minutes
+if a run ends without setting it. While a phone app is on screen it checks due
+feeds every 5 minutes too, and at once on coming back. A phone's background run
+checks the feeds likeliest to have lost articles first (`lossProbability`),
+since its time may run out.
+
+Android's timer is one inexact alarm that also rings in Doze
+(`setAndAllowWhileIdle`; `RefreshAlarm` is the only place that sets it), which
+starts one job that needs a network, expedited from Android 12. Since Android
+12 such an alarm may ring late by three quarters of its wait, at most an hour,
+so it is set that much early (`nextAlarmAt`) and the run takes the feed early; a
+feed that may not be checked early gets its due time itself. Alarms are at least
+9 minutes apart, about what Android allows in Doze. The alarm is set after each
+run, when feeds change, when the app leaves the screen, and each time the
+process starts, which a restart of the phone and an app update both cause: at
+once to the time it had, kept on the device, or a minute ahead once that has
+passed (`restoredAlarmAt`), then for the feeds once they are loaded. Setting it
+again keeps the time it has while a feed could be checked then, so it never
+moves later for the same feeds. When it rings, a fallback an hour later is set
+first, so a run that never finishes cannot stop the timer, and a job still
+waiting from before is replaced. The last 50 runs (when planned, rung, started
+and ended, the standby bucket, whether in Doze, how it ended) are kept on the
+device and written to Logcat (`ReaderRuns`), nowhere else. None of this helps
+after a force-stop, with battery use set to Restricted, without a signal, or on
+a phone whose maker ends apps itself; before Android 12 an alarm's lateness has
+no one-hour limit, so long waits may run over.
+
+iOS's timer is one background app refresh, which starts no sooner than asked and
+otherwise when iOS sees fit, for up to 30 seconds. It is asked for by the same
+rule, as early and never moving later (`nextRefreshAt`): at launch, background
+launches included, when feeds change, when the app leaves the screen, and after
+each run's checks, before the task is completed. A run first asks for a fallback
+an hour later, so one that is killed does not end the timer. When its time runs
+out it saves what it has, drops the checks still running, whose feeds stay due,
+and leaves the fallback in place. Each run is written to the log. Nothing here
+helps with Background App Refresh off or after the app is swiped away.
+
+A phone's system may still hold the timer back. When a check runs more than 30
+minutes late (`OVERDUE_MS`), 90 on Android to leave out an alarm's ordinary
+lateness (`DELAYED_MS`), and overlaps the one before too little, articles were
+probably missed, so the app says so once, at once or the next time it is on
+screen, with a button to the setting that stops it: on Android the app's page in
+the system settings (never the direct request to be exempt, which Play
+restricts), only while battery optimization applies to the app; on iOS the app's
+page in Settings, only while Background App Refresh is off. A feed that fell due
+before the app last found no network does not count. Whether there is something
+left to say is one flag on the device, not synced; the web has no such setting
+and says nothing. Web with the extension closed gets nothing until a device opens.
 
 ## Reading features
 
@@ -530,7 +593,7 @@ decides). Web with the extension closed gets nothing until a device opens.
 - **Refresh dot:** a small accent dot on the sidebar logo and on the logo in the
   phone list's bottom bar ("Some feeds are due for a check") says a refresh would help: a feed's
   scheduled check is more than 30 minutes late (`OVERDUE_MS`, twice the shortest
-  wait, so the background timers normally get there first) and nothing is
+  wait, so the background timer normally gets there first) and nothing is
   checking feeds. It is worked out from the earliest next check, one pass per
   change and one timer, and clears once a refresh has saved the late feeds. The
   web learns each feed's next check, and whether the extension is checking, from

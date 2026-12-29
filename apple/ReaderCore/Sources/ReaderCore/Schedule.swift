@@ -190,7 +190,7 @@ private func missProbabilityOver(_ model: FeedModel, _ days: Double, _ capacity:
 public func chooseInterval(_ model: FeedModel, nowMs: Int64) -> Double {
   let known = model.capacity > 0 ? model.capacity : unknownCapacity
   let usable = max(1, Int((Double(min(known, maxCapacity)) * burstMargin).rounded(.down)))
-  let factors = patternFactors(model.pattern)
+  let factors = patternFactors(model)
   func isSafe(_ waitMs: Double) -> Bool {
     missProbability(
       model, days: activityBetween(factors, Double(nowMs), Double(nowMs) + waitMs),
@@ -216,9 +216,117 @@ public func chooseInterval(_ model: FeedModel, nowMs: Int64) -> Double {
 }
 
 /// How late a feed's scheduled check may run before a refresh is suggested, in milliseconds. The
-/// background checks (about every 15 minutes here, every 5 in the browser extension) normally
-/// reach a due feed well within it, so only a feed they missed, as when the phone slept, counts.
+/// background refresh is asked for before a feed is due (see ``nextRefreshAt(_:nowMs:setFor:)``),
+/// and an open screen checks due feeds every few minutes, so normally only a feed they missed, as
+/// when the phone slept, counts.
 public let overdueMs = 2 * minIntervalMs
+
+/// Most a background refresh is asked for ahead of a feed's due time, in milliseconds.
+public let earlyRefreshMs: Int64 = 60 * 60 * 1000
+
+/// Shortest wait before the next background refresh, in milliseconds.
+public let minRefreshWaitMs: Int64 = 9 * 60 * 1000
+
+/// Wait, in milliseconds, before a background refresh whose time has already passed.
+public let soonMs: Int64 = 60 * 1000
+
+// A refresh is expected late by up to this share of its wait, up to earlyRefreshMs.
+private let refreshLateShare = 0.75
+
+/// How soon a feed must fall due, in milliseconds, for a wake to check it along with the due ones.
+public let takeAlongMs: Int64 = 60 * 60 * 1000
+
+/// Share of its wait a feed must have gone before a wake checks it early.
+public let takeAlongShare = 0.5
+
+// How far, in milliseconds, a stored next check may be from the model's own wait and still be its
+// choice.
+private let ownWaitToleranceMs = 1000.0
+
+/// Whether a feed waits as long as its model asks, neither failing nor held to another wait such as
+/// the site's, so it may be checked early. The stored model is the one that chose the wait, so the
+/// choice can be worked out again.
+private func waitsByModel(_ schedule: FeedSchedule) -> Bool {
+  let wait = Double(schedule.nextFetch - schedule.lastChecked)
+  return schedule.failures == 0
+    && schedule.lastChecked > 0
+    && abs(wait - chooseInterval(schedule.model, nowMs: schedule.lastChecked))
+      <= ownWaitToleranceMs
+}
+
+/// Whether a wake may check a feed before it is due: due within ``takeAlongMs``, at least
+/// ``takeAlongShare`` of its wait gone, and waiting as long as its model asks.
+private func canTakeAlong(_ schedule: FeedSchedule, _ nowMs: Int64) -> Bool {
+  let wait = Double(schedule.nextFetch - schedule.lastChecked)
+  return schedule.nextFetch <= nowMs + takeAlongMs
+    && Double(nowMs - schedule.lastChecked) >= wait * takeAlongShare
+    && waitsByModel(schedule)
+}
+
+/// The feeds one wake of the background timer checks, in the order given: every due feed and those
+/// that may go along with them, so feeds falling due close together take one wake.
+public func wakeBatch<Item>(
+  _ feeds: [Item], nowMs: Int64, scheduleOf: (Item) -> FeedSchedule
+) -> [Item] {
+  feeds.filter { feed in
+    scheduleOf(feed).nextFetch <= nowMs || canTakeAlong(scheduleOf(feed), nowMs)
+  }
+}
+
+/// When to ask for the next background refresh, in milliseconds since the epoch; nil with no feeds.
+///
+/// iOS starts one no sooner than asked, and later as it sees fit, so it is asked for early by the
+/// same rule as Android's alarm: by three quarters of the wait, at most ``earlyRefreshMs``, and
+/// ``wakeBatch(_:nowMs:scheduleOf:)`` then takes that feed early. A feed that may not be checked
+/// early gets its due time itself. A feed counts as due no sooner than ``minIntervalMs`` from now,
+/// and no refresh is asked for sooner than ``minRefreshWaitMs``.
+///
+/// `setFor` is when a refresh is already asked for, if it is: that time stays (see
+/// ``restoredRefreshAt(_:nowMs:)``) while it is sooner and a feed could be checked then, so asking
+/// again never moves it later for the same feeds.
+public func nextRefreshAt(_ schedules: [FeedSchedule], nowMs: Int64, setFor: Int64? = nil) -> Int64?
+{
+  let wanted = freshRefreshAt(schedules, nowMs)
+  if let wanted, let kept = restoredRefreshAt(setFor, nowMs: nowMs), kept < wanted,
+    !wakeBatch(schedules, nowMs: kept, scheduleOf: { schedule in schedule }).isEmpty
+  {
+    return kept
+  } else {
+    return wanted
+  }
+}
+
+/// When to ask for a refresh at launch, before any feed is loaded: when it was `setFor`, or
+/// ``soonMs`` from now if that has passed; nil if none was asked for.
+public func restoredRefreshAt(_ setFor: Int64?, nowMs: Int64) -> Int64? {
+  setFor.map { time in max(time, nowMs + soonMs) }
+}
+
+private func freshRefreshAt(_ schedules: [FeedSchedule], _ nowMs: Int64) -> Int64? {
+  schedules.map { schedule in
+    let wait = max(schedule.nextFetch - nowMs, minIntervalMs)
+    let asked =
+      waitsByModel(schedule)
+      ? max(Int64((Double(wait) / (1 + refreshLateShare)).rounded(.up)), wait - earlyRefreshMs)
+      : wait
+    return nowMs + max(asked, minRefreshWaitMs)
+  }.min()
+}
+
+/// Chance that a feed has lost items since its last check, having posted more than it can show;
+/// zero while it fails, so feeds that may not answer go last.
+public func lossProbability(_ schedule: FeedSchedule, nowMs: Int64) -> Double {
+  if schedule.failures > 0 {
+    return 0
+  } else if schedule.lastChecked <= 0 {
+    return 1
+  } else {
+    let model = schedule.model
+    return missProbability(
+      model, days: expectedActivity(model, fromMs: schedule.lastChecked, toMs: nowMs),
+      capacity: model.capacity > 0 ? model.capacity : unknownCapacity)
+  }
+}
 
 /// When the first of these feeds becomes overdue: the earliest next check plus ``overdueMs``;
 /// `Int64.max` when there are none. One pass over the next checks, so the caller can work it out
@@ -360,12 +468,26 @@ private func normalized(_ values: [Double]?, _ length: Int, _ smoothing: Double)
   return smoothed.map { count in count / mean }
 }
 
-/// The factors a pattern gives, each bin smoothed and each factor averaging one.
-public func patternFactors(_ pattern: PostingPattern?) -> PatternFactors {
-  PatternFactors(
-    hourOfDay: normalized(pattern?.hourOfDay, hoursPerDay, patternSmoothing),
-    dayOfWeek: normalized(pattern?.dayOfWeek, daysPerWeek, patternSmoothing),
-    dayOfMonth: normalized(pattern?.dayOfMonth, daysPerMonth, dayOfMonthSmoothing)
+// Days a feed must have been watched, as its model's faded count has them, before its hour, weekday
+// and date habits are used; until then each is flat, since a busy feed whose items all fall on one
+// day would seem to post on no other. Watching for 3, 14 and 62 days, two or three of each cycle,
+// leaves a count of 3, 13 and 44; it settles near 87.
+private let hourHabitDays = 3.0
+private let weekdayHabitDays = 13.0
+private let dateHabitDays = 44.0
+
+/// The factors a model's pattern gives, each bin smoothed and each factor averaging one; a factor
+/// is flat until the feed was watched long enough to have learned it.
+public func patternFactors(_ model: FeedModel) -> PatternFactors {
+  let pattern = model.pattern
+  let watchedDays = model.beta - prior.beta
+  return PatternFactors(
+    hourOfDay: normalized(
+      watchedDays >= hourHabitDays ? pattern?.hourOfDay : nil, hoursPerDay, patternSmoothing),
+    dayOfWeek: normalized(
+      watchedDays >= weekdayHabitDays ? pattern?.dayOfWeek : nil, daysPerWeek, patternSmoothing),
+    dayOfMonth: normalized(
+      watchedDays >= dateHabitDays ? pattern?.dayOfMonth : nil, daysPerMonth, dayOfMonthSmoothing)
   )
 }
 
@@ -394,7 +516,7 @@ private func activityBetween(_ factors: PatternFactors, _ fromMs: Double, _ toMs
 /// intensity, stepped hour by hour along UTC hours for up to ``activityStepLimitMs``, each later
 /// day counting as one. A flat model gives elapsed days; a backward span gives zero.
 public func expectedActivity(_ model: FeedModel, fromMs: Int64, toMs: Int64) -> Double {
-  activityBetween(patternFactors(model.pattern), Double(fromMs), Double(toMs))
+  activityBetween(patternFactors(model), Double(fromMs), Double(toMs))
 }
 
 /// Chance that a feed has posted at least once since it was last checked:

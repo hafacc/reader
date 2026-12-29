@@ -10,7 +10,12 @@ import {
 } from "./check.ts";
 import { sha256Hex } from "./id.ts";
 import type { FetchOutcome } from "./protocol.ts";
-import { MIN_INTERVAL_MS, PRIOR, retryInterval } from "./schedule.ts";
+import {
+  chooseInterval,
+  MIN_INTERVAL_MS,
+  PRIOR,
+  retryInterval,
+} from "./schedule.ts";
 
 const NOW = Date.UTC(2026, 0, 5, 12);
 const HOUR = 60 * 60 * 1000;
@@ -336,3 +341,103 @@ test("a status says in plain words what the site did", () => {
   expect(statusProblem(503)).toBe("The site is having trouble.");
   expect(statusProblem(418)).toBe("The site answered 418.");
 });
+
+/** A feed of `count` items that has long posted about once a day, last checked `elapsedMs` ago. */
+function steady(count: number, elapsedMs: number): ScheduledFeed {
+  return scheduled({
+    model: { alpha: 100, beta: 100, capacity: count },
+    lastChecked: NOW - elapsedMs,
+    hash: "h",
+    guids: Array.from({ length: count }, (_, index) => `old-${index}`),
+  });
+}
+
+/** A feed's answer with the first `kept` items of a `steady` feed after `added` new ones. */
+function shifted(added: number, kept: number, hint = 0): FetchOutcome {
+  const guids = [
+    ...Array.from({ length: added }, (_, index) => `new-${index}`),
+    ...Array.from({ length: kept }, (_, index) => `old-${index}`),
+  ];
+  return answer(rss(guids), { hint });
+}
+
+test("a check with under half of the last one left halves the wait", async () => {
+  const thin = await judge(steady(20, 4 * HOUR), shifted(11, 9), NOW);
+  expect(thin.feed.nextFetch).toBe(NOW + 2 * HOUR);
+  const asked = await judge(
+    steady(20, 4 * HOUR),
+    shifted(11, 9, 3 * HOUR),
+    NOW,
+  );
+  expect(asked.feed.nextFetch).toBe(NOW + 3 * HOUR);
+  const soon = await judge(steady(20, HOUR / 3), shifted(11, 9), NOW);
+  expect(soon.feed.nextFetch).toBe(NOW + MIN_INTERVAL_MS);
+});
+
+test("a check with enough of the last one left keeps the schedule's wait", async () => {
+  const checks = await Promise.all([
+    judge(steady(20, 4 * HOUR), shifted(10, 10), NOW),
+    // showing fewer items is no sign of missing any
+    judge(steady(20, 4 * HOUR), shifted(1, 7), NOW),
+    judge(steady(20, 4 * HOUR), shifted(0, 3), NOW),
+    judge(steady(2, 4 * HOUR), shifted(1, 1), NOW),
+  ]);
+  for (const { feed } of checks) {
+    expect(feed.nextFetch).toBe(NOW + chooseInterval(feed.model, NOW));
+  }
+});
+
+test("a check that shares nothing with the last one learns the feed afresh", async () => {
+  const lost = await judge(steady(20, 7 * DAY), shifted(20, 0), NOW);
+  const first = await judge(scheduled(), shifted(20, 0), NOW);
+  expect(lost.feed.model).toEqual(first.feed.model);
+  // a feed that only ever shows one item would never learn anything
+  const single = await judge(steady(1, 7 * DAY), shifted(1, 0), NOW);
+  expect(single.feed.model.beta).toBeGreaterThan(90);
+});
+
+/** Post times of a feed that posts 40 times a day, less from 3:00 to 11:00 UTC, over `days` from `startMs`. */
+function busyPosts(startMs: number, days: number): number[] {
+  return Array.from({ length: days * 48 }, (_, index) => {
+    const time = startMs + (index * HOUR) / 2;
+    return { time, hour: new Date(time).getUTCHours() };
+  })
+    .filter(({ hour }, index) => hour < 3 || hour >= 11 || index % 2 === 0)
+    .map(({ time }) => time);
+}
+
+/** A feed's answer at `now` with its latest 20 posts, each named by its time. */
+function datedAnswer(posts: number[], now: number): FetchOutcome {
+  const items = posts
+    .filter((time) => time <= now)
+    .slice(-20)
+    .map(
+      (time) =>
+        `<item><title>t</title><guid>${time}</guid><pubDate>${new Date(time).toUTCString()}</pubDate></item>`,
+    );
+  return answer(
+    `<rss><channel><title>F</title>${items.join("")}</channel></rss>`,
+  );
+}
+
+test.each([0, 1, 2, 3, 4, 5, 6])(
+  "a busy feed added %i days after a Monday loses no articles",
+  async (weekday) => {
+    const start = Date.UTC(2026, 0, 5) + weekday * (DAY + 5 * HOUR);
+    const end = start + 20 * DAY;
+    const posts = busyPosts(start - DAY, 21);
+    const seen = new Set<string>();
+    let feed = scheduled();
+    let now = start;
+    while (now < end) {
+      // biome-ignore lint/performance/noAwaitInLoops: each check follows from the one before
+      ({ feed } = await judge(feed, datedAnswer(posts, now), now));
+      for (const guid of feed.guids) {
+        seen.add(guid);
+      }
+      now = feed.nextFetch;
+    }
+    const expected = posts.filter((time) => time > start && time < end - DAY);
+    expect(expected.filter((time) => !seen.has(String(time)))).toEqual([]);
+  },
+);

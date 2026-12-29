@@ -830,16 +830,89 @@ struct ReaderModelTests {
     #expect(fetcher.requests == ["https://a.example/feed"])
   }
 
+  @Test("a late check that missed articles is told once, and never when the app is not held back")
+  func delayToldOnce() async throws {
+    let model = model()
+    let address = "https://a.example/feed"
+    try await add(model, address, "one", "two")
+    func checkLate(_ round: Int) async throws {
+      let due = try #require(model.state.feeds.first).schedule.nextFetch
+      time.now = due + 2 * overdueMs
+      fetcher.answers[address] = FetchOutcome(
+        status: 200, text: rss(address, "new \(round)", "newer \(round)"))
+      try await model.refreshDue()
+    }
+    #expect(!model.takeDelayPrompt(restricted: true))
+    try await checkLate(1)
+    #expect(model.delayPending)
+    #expect(preferences.delayPending)
+    #expect(model.takeDelayPrompt(restricted: true))
+    #expect(!preferences.delayPending)
+    #expect(!model.takeDelayPrompt(restricted: true))
+    try await checkLate(2)
+    #expect(model.takeDelayPrompt(restricted: true))
+    try await checkLate(3)
+    #expect(!model.takeDelayPrompt(restricted: false))
+  }
+
+  @Test("a check without a network leaves the feed due")
+  func offlineLeavesDue() async throws {
+    let online = Flag()
+    online.on = true
+    let model = model(online: { online.on })
+    try await add(model, "https://a.example/feed", "one")
+    time.now += maxIntervalMs
+    let before = try #require(model.state.feeds.first).schedule
+    fetcher.answers["https://a.example/feed"] = FetchOutcome(status: 0)
+    online.on = false
+    try await model.refreshDue()
+    #expect(model.state.feeds.first?.schedule == before)
+    online.on = true
+    try await model.refreshDue()
+    let after = try #require(model.state.feeds.first).schedule
+    #expect(after.failures == 1)
+    #expect(after.nextFetch > time.now)
+  }
+
+  @Test("a fetch frozen partway leaves the feed due")
+  func frozenLeavesDue() async throws {
+    let model = model()
+    let address = "https://a.example/feed"
+    try await add(model, address, "one")
+    time.now += maxIntervalMs
+    let before = try #require(model.state.feeds.first).schedule
+    fetcher.answers[address] = FetchOutcome(status: 0)
+    for (took, failures) in [(Int64(5 * 60_000), 0), (fetchTimeoutMs, 1)] {
+      let gate = Completion()
+      fetcher.gates[address] = gate
+      let checking = Task { try await model.refreshDue() }
+      await runCurrent()
+      time.now += took
+      gate.complete()
+      try await checking.value
+      let after = try #require(model.state.feeds.first).schedule
+      #expect(after.failures == failures)
+      #expect(failures > 0 || after == before)
+    }
+  }
+
   @Test("opening checks every feed, due ones first, waiting no longer than its limit")
   func openingChecksWait() async throws {
+    // As many due feeds as run at once, held open, so the feed that is not due waits for a place;
+    // which of the due ones is asked first is up to the system.
+    let due = (1...pullConcurrency).map { number in "https://due\(number).example/feed" }
     let first = model()
-    try await add(first, "https://a.example/feed", "one")
+    for address in due {
+      try await add(first, address, "one")
+    }
     time.now += maxIntervalMs
     try await add(first, "https://b.example/feed", "two")
     await first.awaitWrites()
     fetcher.requests = []
     let gate = Completion()
-    fetcher.gates["https://a.example/feed"] = gate
+    for address in due {
+      fetcher.gates[address] = gate
+    }
     var backgroundCalls = 0
     let model = model(onBackgroundWork: { backgroundCalls += 1 })
     let opening = Task { try await model.openChecks() }
@@ -848,14 +921,15 @@ struct ReaderModelTests {
     await runCurrent()
     #expect(model.state.loaded)
     #expect(backgroundCalls == 1)
-    #expect(fetcher.requests == ["https://a.example/feed", "https://b.example/feed"])
+    #expect(fetcher.requests.sorted() == due.sorted())
     let rank = model.state.frozenRank
     await waits.advance(by: 1)
     try await opening.value
     #expect(!model.state.refreshing)
     gate.complete()
     await model.awaitChecks()
-    #expect(fetcher.requests == ["https://a.example/feed", "https://b.example/feed"])
+    #expect(fetcher.requests.dropLast().sorted() == due.sorted())
+    #expect(fetcher.requests.last == "https://b.example/feed")
     #expect(rank == model.state.frozenRank)
   }
 

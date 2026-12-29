@@ -30,6 +30,8 @@ import {
 const DAY = 24 * 60 * 60 * 1000;
 // Monday 5 January 2026, 00:00 UTC.
 const MONDAY = Date.UTC(2026, 0, 5);
+// A model watched long enough for every habit to count.
+const WATCHED = { ...PRIOR, beta: 100 };
 const HOUR = 60 * 60 * 1000;
 
 function poissonTail(mean: number, capacity: number): number {
@@ -180,9 +182,9 @@ test("the factors learn daily, weekly and monthly habits and each average one", 
   const monthly = Array.from({ length: 12 }, (_, month) =>
     Date.UTC(2025, month, 1, 6),
   );
-  const dailyFactors = patternFactors(learnPattern(PRIOR, daily).pattern);
-  const weeklyFactors = patternFactors(learnPattern(PRIOR, weekly).pattern);
-  const monthlyFactors = patternFactors(learnPattern(PRIOR, monthly).pattern);
+  const dailyFactors = patternFactors(learnPattern(WATCHED, daily));
+  const weeklyFactors = patternFactors(learnPattern(WATCHED, weekly));
+  const monthlyFactors = patternFactors(learnPattern(WATCHED, monthly));
   expect(dailyFactors.hourOfDay[14]).toBeGreaterThan(20);
   expect(dailyFactors.hourOfDay[3]).toBeLessThan(0.05);
   expect(Math.max(...dailyFactors.dayOfWeek)).toBeLessThan(1.2);
@@ -201,10 +203,51 @@ test("the day-of-month factor stays near flat with few posts", () => {
     { length: 8 },
     (_, week) => MONDAY - week * 7 * DAY + 9 * HOUR,
   );
-  const factors = patternFactors(learnPattern(PRIOR, weekly).pattern);
+  const factors = patternFactors(learnPattern(WATCHED, weekly));
   expect(Math.min(...factors.dayOfMonth)).toBeGreaterThan(0.75);
   expect(Math.max(...factors.dayOfMonth)).toBeLessThan(1.6);
 });
+
+test("each habit is used only once the feed was watched long enough", () => {
+  const post = [MONDAY + 9 * HOUR];
+  function isFlat(days: number): boolean[] {
+    const factors = patternFactors(
+      learnPattern({ ...PRIOR, beta: PRIOR.beta + days }, post),
+    );
+    return [factors.hourOfDay, factors.dayOfWeek, factors.dayOfMonth].map(
+      (factor) => factor.every((share) => share === factor[0]),
+    );
+  }
+  expect(isFlat(2.9)).toEqual([true, true, true]);
+  expect(isFlat(3)).toEqual([false, true, true]);
+  expect(isFlat(13)).toEqual([false, false, true]);
+  expect(isFlat(44)).toEqual([false, false, false]);
+});
+
+test.each([1, 7, 31])(
+  "a feed that posts every %i days keeps its habits once they are used",
+  (every) => {
+    let model = learnPattern(PRIOR, [MONDAY]);
+    const watched = Array.from({ length: 104 }, (_, week) => {
+      const fromMs = MONDAY + week * 7 * DAY;
+      const published = Array.from(
+        { length: 7 },
+        (_unused, index) => week * 7 + index,
+      )
+        .filter((day) => day % every === 0)
+        .map((day) => MONDAY + day * DAY + 9 * HOUR);
+      const span = { fromMs, toMs: fromMs + 7 * DAY };
+      model = learnPattern(
+        observe(model, published.length, span, 20),
+        published,
+      );
+      return model.beta - PRIOR.beta;
+    });
+    // reached between two and four months in, and never lost again
+    expect(watched.findIndex((days) => days >= 44)).toBeGreaterThan(5);
+    expect(Math.min(...watched.slice(17))).toBeGreaterThan(44);
+  },
+);
 
 test("the pattern fades and skips undated posts", () => {
   const pattern = updatePattern(

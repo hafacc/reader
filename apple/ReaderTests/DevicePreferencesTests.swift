@@ -19,14 +19,17 @@ private func freshDefaults() -> UserDefaults {
   #expect(preferences.unreadOnly)
   #expect(preferences.lastView == "all")
   #expect(preferences.readingFont == .literata)
+  #expect(!preferences.delayPending)
 
   preferences.unreadOnly = false
   preferences.lastView = "folder:News"
   preferences.readingFont = .publicSans
+  preferences.delayPending = true
   let reopened = DeviceReaderPreferences(defaults: defaults)
   #expect(!reopened.unreadOnly)
   #expect(reopened.lastView == "folder:News")
   #expect(reopened.readingFont == .publicSans)
+  #expect(reopened.delayPending)
   #expect(defaults.string(forKey: "reading-font") == "public-sans")
 
   reopened.readingFont = .literata

@@ -318,6 +318,31 @@ struct CheckQueueTest {
     #expect(harness.saves == [["a"], ["b", "c"]])
   }
 
+  @Test("stopping saves what was found, starts no more, and drops answers that come later")
+  func stopKeepsWhatWasFound() async throws {
+    let feeds = ["a", "b", "c", "d", "e", "f"].map { name in feed(name) }
+    let harness = Harness(feeds)
+    await harness.advance(limits.saveIntervalMs)
+    let queued = await harness.queue.enqueue(feeds.map { item in harness.request(item) })
+    await harness.settle()
+    await harness.answer("a", done(feeds[0]))
+    await harness.answer("b", done(feeds[1]))
+    #expect(harness.saves == [["a"]])
+    let stopping = Task { await harness.queue.stopBackground() }
+    while await harness.queue.busy() {
+      await harness.settle()
+      await Task.yield()
+    }
+    await stopping.value
+    #expect(harness.saves == [["a"], ["b"]])
+    for (check, _) in queued {
+      await check.stored.wait()
+    }
+    await harness.answer("c", done(feeds[2]))
+    #expect(harness.saves == [["a"], ["b"]])
+    #expect(!harness.calls.contains { call in call.feedId == "f" })
+  }
+
   @Test("a refresh that joins a running check stops waiting after its own time")
   func joinedRefreshStopsWaiting() async {
     let item = feed("running")

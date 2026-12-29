@@ -178,6 +178,7 @@ class RoomReaderStore(private val dao: ReaderDao) : ReaderStore {
 private const val UNREAD_KEY = "unread-only"
 private const val VIEW_KEY = "view"
 private const val READING_FONT_KEY = "reading-font"
+private const val DELAY_PENDING_KEY = "delay-pending"
 // stored values, the same as the web's
 private const val LITERATA_VALUE = "literata"
 private const val PUBLIC_SANS_VALUE = "public-sans"
@@ -197,4 +198,8 @@ class SharedReaderPreferences(context: Context) : ReaderPreferences {
     override var readingFont: ReadingFont
         get() = if (shared.getString(READING_FONT_KEY, null) == PUBLIC_SANS_VALUE) ReadingFont.PublicSans else ReadingFont.Literata
         set(value) = shared.edit { putString(READING_FONT_KEY, if (value == ReadingFont.PublicSans) PUBLIC_SANS_VALUE else LITERATA_VALUE) }
+
+    override var delayPending: Boolean
+        get() = shared.getBoolean(DELAY_PENDING_KEY, false)
+        set(value) = shared.edit { putBoolean(DELAY_PENDING_KEY, value) }
 }

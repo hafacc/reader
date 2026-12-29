@@ -61,6 +61,38 @@ export interface CheckResult {
   pulled: PulledFeed | undefined;
 }
 
+/**
+ * Share of the items two checks in a row could both show, below which they
+ * overlap too little and the next check comes sooner.
+ */
+export const OVERLAP_SHARE = 0.5;
+
+/**
+ * Longest wait, in milliseconds, after a changed check that overlaps the one
+ * before it too little: the shortest wait when nothing is left of it, half the
+ * time between the two when under `OVERLAP_SHARE` is. Compared with the shorter
+ * of the two lists, so a feed that only shows fewer items is left alone.
+ */
+function overlapLimit(
+  feed: ScheduledFeed,
+  parsed: ParsedFeed,
+  now: number,
+): number {
+  const before = new Set(feed.guids);
+  const shown = new Set(parsed.entries.map((entry) => entry.guid));
+  const comparable = Math.min(before.size, shown.size);
+  const kept = [...shown].filter((guid) => before.has(guid)).length;
+  let limit: number;
+  if (comparable === 0 || kept >= comparable * OVERLAP_SHARE) {
+    limit = Number.POSITIVE_INFINITY;
+  } else if (kept === 0) {
+    limit = MIN_INTERVAL_MS;
+  } else {
+    limit = Math.max(MIN_INTERVAL_MS, Math.floor((now - feed.lastChecked) / 2));
+  }
+  return limit;
+}
+
 function sinceLastCheck(
   feed: ScheduledFeed,
   now: number,
@@ -72,15 +104,30 @@ function feedDetails(parsed: ParsedFeed): string {
   return [parsed.title, parsed.siteUrl, parsed.iconUrl].join("\n");
 }
 
+/**
+ * Whether a check found none of the last one's items, of more than one. How
+ * much was missed is then unknown, so what the feed was thought to do was wrong
+ * or is out of date.
+ */
+function lostTrack(feed: ScheduledFeed, parsed: ParsedFeed): boolean {
+  const known = new Set(feed.guids);
+  return (
+    known.size > 1 &&
+    parsed.entries.length > 1 &&
+    !parsed.entries.some((entry) => known.has(entry.guid))
+  );
+}
+
+/** The feed's model after a changed check, begun again on a first look and when track was lost. */
 function learn(
   feed: ScheduledFeed,
   parsed: ParsedFeed,
   now: number,
 ): FeedModel {
   let model: FeedModel;
-  if (feed.lastChecked === 0) {
+  if (feed.lastChecked === 0 || lostTrack(feed, parsed)) {
     const published = parsed.entries.map((entry) => entry.published);
-    model = learnPattern(observeWindow(feed.model, published), published);
+    model = learnPattern(observeWindow(PRIOR, published), published);
   } else {
     const known = new Set(feed.guids);
     const added = parsed.entries.filter((entry) => !known.has(entry.guid));
@@ -147,11 +194,6 @@ function changed(
   const details = feedDetails(parsed);
   const added = parsed.entries.filter((entry) => !known.has(entry.guid));
   const news = feed.hash === "" || details !== feed.details || added.length > 0;
-  // Every item new means more may have been missed, so look again soon to measure the rate.
-  const saturated =
-    known.size > 0 &&
-    added.length > 0 &&
-    added.length === parsed.entries.length;
   const scheduled = succeeded(
     feed,
     context.now,
@@ -161,9 +203,11 @@ function changed(
   return {
     feed: {
       ...scheduled,
-      nextFetch: saturated
-        ? context.now + Math.max(MIN_INTERVAL_MS, outcome.hint)
-        : scheduled.nextFetch,
+      nextFetch: Math.min(
+        scheduled.nextFetch,
+        context.now +
+          Math.max(overlapLimit(feed, parsed, context.now), outcome.hint),
+      ),
       hash: context.hash,
       etag: outcome.etag,
       lastModified: outcome.lastModified,

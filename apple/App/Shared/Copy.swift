@@ -90,6 +90,12 @@ enum Copy {
   static let readingFontLabel = "Reading font"
   /// The reading font is one choice for the whole app, though it sits in each view's settings.
   static let readingFontHint = "Applies to every view."
+  /// Shown when a late check probably missed articles while Background App Refresh is off for the
+  /// app; its button opens the app's page in Settings.
+  static let checksDelayed =
+    "Background App Refresh is off, so articles may be missed. Turning it on fixes this."
+  /// The button on that message.
+  static let openSettings = "Settings"
   /// The Literata reading font.
   static let fontLiterata = "Literata"
   /// The Public Sans reading font.

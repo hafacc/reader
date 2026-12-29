@@ -103,16 +103,24 @@ struct AccountAvatar: View {
 
 /// A notice shown at the bottom of a screen for a moment, as a snackbar is on Android.
 struct NoticeBanner: View {
-  /// The notice's words.
-  let text: String
+  /// The notice.
+  let notice: Notice
+  /// Called when its button is pressed.
+  let onAction: (NoticeAction) -> Void
 
   var body: some View {
-    Text(text)
-      .font(.subheadline)
-      .padding(.horizontal, 16)
-      .padding(.vertical, 12)
-      .glassEffect(.regular, in: .capsule)
-      .padding(.horizontal, 24)
-      .accessibilityAddTraits(.isStaticText)
+    HStack(spacing: 12) {
+      Text(notice.text)
+        .accessibilityAddTraits(.isStaticText)
+      if let action = notice.action {
+        Button(Copy.openSettings) { onAction(action) }
+          .fontWeight(.semibold)
+      }
+    }
+    .font(.subheadline)
+    .padding(.horizontal, 16)
+    .padding(.vertical, 12)
+    .glassEffect(.regular, in: .capsule)
+    .padding(.horizontal, 24)
   }
 }

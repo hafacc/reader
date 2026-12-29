@@ -63,6 +63,17 @@ private struct PlanFeed {
   let schedule: FeedSchedule
 }
 
+private func planFeeds(_ input: [String: Any]) -> [PlanFeed] {
+  items(input["feeds"]).map { item in
+    let fields = members(item)
+    return PlanFeed(
+      id: text(fields, "id"),
+      schedule: FeedSchedule(
+        model: model(fields["model"]), nextFetch: long(fields["nextFetch"]),
+        lastChecked: long(fields["lastChecked"]), failures: Int(number(fields, "failures"))))
+  }
+}
+
 private func isBoolean(_ value: Any) -> Bool {
   if let number = value as? NSNumber {
     CFGetTypeID(number) == CFBooleanGetTypeID()
@@ -142,19 +153,15 @@ struct ScheduleFixtureTest {
     case "chooseInterval":
       return chooseInterval(model(input["model"]), nowMs: long(input["nowMs"]))
     case "planRefresh":
-      let feeds = items(input["feeds"]).map { item in
-        let fields = members(item)
-        return PlanFeed(
-          id: text(fields, "id"),
-          schedule: FeedSchedule(
-            model: model(fields["model"]), nextFetch: long(fields["nextFetch"]),
-            lastChecked: long(fields["lastChecked"]), failures: Int(number(fields, "failures"))))
+      let plan = planRefresh(planFeeds(input), nowMs: long(input["nowMs"])) { feed in feed.schedule
       }
-      let plan = planRefresh(feeds, nowMs: long(input["nowMs"])) { feed in feed.schedule }
       return [
         "ordered": plan.ordered.map(\.id), "probabilities": plan.probabilities,
         "foreground": plan.foreground,
       ]
+    case "wakeBatch":
+      return wakeBatch(planFeeds(input), nowMs: long(input["nowMs"])) { feed in feed.schedule }
+        .map(\.id)
     case "hintFromHeaders":
       var headers: [String: String] = [:]
       for (name, value) in members(input["headers"]) {
@@ -179,7 +186,7 @@ struct ScheduleFixtureTest {
     case "learnPattern":
       return json(learnPattern(model(input["model"]), published: times(input["published"])))
     case "patternFactors":
-      let factors = patternFactors(pattern(input["pattern"]))
+      let factors = patternFactors(model(input["model"]))
       return [
         "hourOfDay": factors.hourOfDay, "dayOfWeek": factors.dayOfWeek,
         "dayOfMonth": factors.dayOfMonth,
@@ -193,7 +200,8 @@ struct ScheduleFixtureTest {
   func everyCaseMatchesTheTypeScript() throws {
     let root = members(try fixtureJSON("schedule.json"))
     #expect(number(root, "version") == 1)
-    let sections = members(root["sections"])
+    // The app asks for its refresh its own way (nextRefreshAt).
+    let sections = members(root["sections"]).filter { section in section.key != "nextWakeAt" }
     #expect(!sections.isEmpty)
     var failures: [String] = []
     var count = 0

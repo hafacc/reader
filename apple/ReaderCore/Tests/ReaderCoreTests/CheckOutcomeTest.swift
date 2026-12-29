@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import ReaderCore
@@ -81,6 +82,62 @@ struct CheckOutcomeTest {
     #expect(partly.schedule.nextFetch > now + day + minIntervalMs)
   }
 
+  /// A feed of `count` items that has long posted about once a day, last checked `elapsed` ago.
+  private func steady(_ count: Int, elapsed: Int64) -> FeedSchedule {
+    FeedSchedule(
+      model: FeedModel(alpha: 100, beta: 100, capacity: count), lastChecked: now - elapsed,
+      hash: "h", guids: (0..<count).map { index in "old-\(index)" })
+  }
+
+  /// Check a `steady` feed that now shows its first `kept` items after `added` new ones.
+  private func move(_ schedule: FeedSchedule, added: Int, kept: Int, hint: Int64 = 0)
+    -> CheckResult
+  {
+    let guids =
+      (0..<added).map { index in "new-\(index)" } + (0..<kept).map { index in "old-\(index)" }
+    return checkOutcome(
+      schedule, url: feedUrl, outcome: answer(rss(guids), hint: hint), now: now)
+  }
+
+  @Test("a check with under half of the last one left halves the wait")
+  func thinOverlapHalvesWait() {
+    let thin = move(steady(20, elapsed: 4 * hour), added: 11, kept: 9)
+    #expect(thin.gap)
+    #expect(thin.schedule.nextFetch == now + 2 * hour)
+    let asked = move(steady(20, elapsed: 4 * hour), added: 11, kept: 9, hint: 3 * hour)
+    #expect(asked.schedule.nextFetch == now + 3 * hour)
+    let soon = move(steady(20, elapsed: hour / 3), added: 11, kept: 9)
+    #expect(soon.schedule.nextFetch == now + minIntervalMs)
+  }
+
+  @Test("a check with enough of the last one left keeps the schedule's wait")
+  func enoughOverlapKeepsWait() {
+    let checks = [
+      move(steady(20, elapsed: 4 * hour), added: 10, kept: 10),
+      // showing fewer items is no sign of missing any
+      move(steady(20, elapsed: 4 * hour), added: 1, kept: 7),
+      move(steady(20, elapsed: 4 * hour), added: 0, kept: 3),
+      move(steady(2, elapsed: 4 * hour), added: 1, kept: 1),
+    ]
+    for check in checks {
+      let wait = Int64(chooseInterval(check.schedule.model, nowMs: now))
+      #expect(check.schedule.nextFetch == now + wait)
+      #expect(!check.gap)
+    }
+  }
+
+  @Test("only a late check that left a gap probably missed articles")
+  func lateWithGap() {
+    let schedule = FeedSchedule(nextFetch: now - hour, lastChecked: now - day)
+    let gap = CheckResult(schedule: schedule, pulled: nil, gap: true)
+    let whole = CheckResult(schedule: schedule, pulled: nil)
+    #expect(wasDelayed(schedule, gap, checkedAt: now, offlineAt: 0))
+    #expect(!wasDelayed(schedule, gap, checkedAt: now - hour + overdueMs, offlineAt: 0))
+    #expect(!wasDelayed(schedule, whole, checkedAt: now, offlineAt: 0))
+    #expect(!wasDelayed(schedule, gap, checkedAt: now, offlineAt: now - hour / 2))
+    #expect(wasDelayed(schedule, gap, checkedAt: now, offlineAt: now - 2 * hour))
+  }
+
   @Test("a feed refused for not being on https says so")
   func refusedForHttp() {
     let refused = checkOutcome(
@@ -123,5 +180,53 @@ struct CheckOutcomeTest {
     let plain = checkOutcome(
       FeedSchedule(), url: feedUrl, outcome: answer("", status: 500), now: now)
     #expect(plain.schedule.nextFetch == now + retryInterval(0))
+  }
+
+  @Test("a check that shares nothing with the last one learns the feed afresh")
+  func lostTrackLearnsAfresh() {
+    let lost = move(steady(20, elapsed: 7 * day), added: 20, kept: 0)
+    let first = move(FeedSchedule(), added: 20, kept: 0)
+    #expect(lost.schedule.model == first.schedule.model)
+    // a feed that only ever shows one item would never learn anything
+    #expect(move(steady(1, elapsed: 7 * day), added: 1, kept: 0).schedule.model.beta > 90)
+  }
+
+  /// Post times of a feed that posts 40 times a day, less from 3:00 to 11:00 UTC, over `days` from
+  /// `start`.
+  private func busyPosts(_ start: Int64, days: Int64) -> [Int64] {
+    (0..<days * 48).filter { index in
+      index % 2 == 0 || !(3..<11).contains(hourOfDay(start + index * hour / 2))
+    }.map { index in start + index * hour / 2 }
+  }
+
+  @Test("a busy feed loses no articles whichever weekday it is added on", arguments: 0..<7)
+  func newBusyFeedLosesNothing(weekday: Int) {
+    let format = Date.VerbatimFormatStyle(
+      format: """
+        \(weekday: .abbreviated), \(day: .twoDigits) \(month: .abbreviated) \(year: .defaultDigits) \
+        \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits):00 GMT
+        """,
+      locale: Locale(identifier: "en_US_POSIX"), timeZone: .gmt,
+      calendar: Calendar(identifier: .gregorian))
+    let start = millis("2026-01-05T00:00:00Z") + Int64(weekday) * (day + 5 * hour)
+    let end = start + 20 * day
+    let posts = busyPosts(start - day, days: 21)
+    var seen: Set<String> = []
+    var schedule = FeedSchedule()
+    var time = start
+    while time < end {
+      let items = posts.filter { posted in posted <= time }.suffix(20).map { posted in
+        let date = Date(timeIntervalSince1970: Double(posted) / 1000).formatted(format)
+        return "<item><title>t</title><guid>\(posted)</guid><pubDate>\(date)</pubDate></item>"
+      }
+      let body = "<rss><channel><title>F</title>\(items.joined())</channel></rss>"
+      schedule = checkOutcome(schedule, url: feedUrl, outcome: answer(body), now: time).schedule
+      seen.formUnion(schedule.guids)
+      time = schedule.nextFetch
+    }
+    let missed = posts.filter { posted in
+      posted > start && posted < end - day && !seen.contains(String(posted))
+    }
+    #expect(missed == [])
   }
 }

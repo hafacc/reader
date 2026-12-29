@@ -74,6 +74,20 @@ private fun json(model: FeedModel): JsonElement =
 /** One fed in to `planRefresh`, with its id. */
 private data class PlanFeed(val id: String, val schedule: FeedSchedule)
 
+private fun planFeeds(input: JsonObject): List<PlanFeed> =
+    input.getValue("feeds").jsonArray.map { item ->
+        val fields = item.jsonObject
+        PlanFeed(
+            fields.getValue("id").jsonPrimitive.content,
+            FeedSchedule(
+                model = model(fields["model"]),
+                lastChecked = long(fields["lastChecked"]),
+                nextFetch = long(fields["nextFetch"]),
+                failures = fields.getValue("failures").jsonPrimitive.int,
+            ),
+        )
+    }
+
 /** Every case of `shared/fixtures/schedule.json`, which the TypeScript schedule produced. */
 class ScheduleFixtureTest {
     private val sections: Map<String, JsonArray> = run {
@@ -101,18 +115,7 @@ class ScheduleFixtureTest {
                 )
             "chooseInterval" -> JsonPrimitive(chooseInterval(model(input["model"]), long(input["nowMs"])))
             "planRefresh" -> {
-                val feeds = input.getValue("feeds").jsonArray.map { item ->
-                    val fields = item.jsonObject
-                    PlanFeed(
-                        fields.getValue("id").jsonPrimitive.content,
-                        FeedSchedule(
-                            model = model(fields["model"]),
-                            lastChecked = long(fields["lastChecked"]),
-                            nextFetch = long(fields["nextFetch"]),
-                            failures = fields.getValue("failures").jsonPrimitive.int,
-                        ),
-                    )
-                }
+                val feeds = planFeeds(input)
                 val plan = planRefresh(feeds, long(input["nowMs"])) { feed -> feed.schedule }
                 buildJsonObject {
                     put("ordered", JsonArray(plan.ordered.map { feed -> JsonPrimitive(feed.id) }))
@@ -120,6 +123,8 @@ class ScheduleFixtureTest {
                     put("foreground", plan.foreground)
                 }
             }
+            "wakeBatch" ->
+                JsonArray(wakeBatch(planFeeds(input), long(input["nowMs"])) { feed -> feed.schedule }.map { feed -> JsonPrimitive(feed.id) })
             "hintFromHeaders" -> {
                 val headers = input.getValue("headers").jsonObject.entries.associate { (name, value) -> name.lowercase() to value.jsonPrimitive.content }
                 JsonPrimitive(hintFromHeaders({ name -> headers[name.lowercase()] }, long(input["nowMs"])))
@@ -139,7 +144,7 @@ class ScheduleFixtureTest {
             "updatePattern" -> json(updatePattern(pattern(input["pattern"]), times(input.getValue("published")), long(input["elapsedMs"])))
             "learnPattern" -> json(learnPattern(model(input["model"]), times(input.getValue("published"))))
             "patternFactors" ->
-                patternFactors(pattern(input["pattern"])).let { factors ->
+                patternFactors(model(input["model"])).let { factors ->
                     buildJsonObject {
                         put("hourOfDay", json(factors.hourOfDay))
                         put("dayOfWeek", json(factors.dayOfWeek))
@@ -179,7 +184,8 @@ class ScheduleFixtureTest {
         assertTrue(sections.isNotEmpty())
         val failures = mutableListOf<String>()
         var count = 0
-        for ((section, cases) in sections) {
+        // Android aims its alarm its own way (nextAlarmAt).
+        for ((section, cases) in sections - "nextWakeAt") {
             for ((index, case) in cases.withIndex()) {
                 count += 1
                 val fields = case.jsonObject

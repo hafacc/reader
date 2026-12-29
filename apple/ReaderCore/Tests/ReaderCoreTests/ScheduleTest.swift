@@ -196,14 +196,17 @@ struct ScheduleTest {
     #expect(dayOfMonth(utc(2026, 1, 31)) == daysPerMonth - 1)
   }
 
+  // a model watched long enough for every habit to count
+  private let watched = FeedModel(alpha: 1, beta: 100, capacity: 0)
+
   @Test("the factors learn daily, weekly and monthly habits and each average one")
   func factorsLearnHabits() throws {
     let daily = (0..<60).map { index in monday + Int64(index) * day + 14 * hour }
     let weekly = (0..<20).map { week in monday + Int64(week) * 7 * day + 3 * day }
     let monthly = (1...12).map { month in utc(2025, month, 1, 6) }
-    let dailyFactors = patternFactors(learnPattern(prior, published: daily).pattern)
-    let weeklyFactors = patternFactors(learnPattern(prior, published: weekly).pattern)
-    let monthlyFactors = patternFactors(learnPattern(prior, published: monthly).pattern)
+    let dailyFactors = patternFactors(learnPattern(watched, published: daily))
+    let weeklyFactors = patternFactors(learnPattern(watched, published: weekly))
+    let monthlyFactors = patternFactors(learnPattern(watched, published: monthly))
     #expect(dailyFactors.hourOfDay[14] > 20)
     #expect(dailyFactors.hourOfDay[3] < 0.05)
     #expect(try #require(dailyFactors.dayOfWeek.max()) < 1.2)
@@ -220,7 +223,7 @@ struct ScheduleTest {
   @Test("the day-of-month factor stays near flat with few posts")
   func dayOfMonthNearFlat() throws {
     let weekly = (0..<8).map { week in monday - Int64(week) * 7 * day + 9 * hour }
-    let factors = patternFactors(learnPattern(prior, published: weekly).pattern)
+    let factors = patternFactors(learnPattern(watched, published: weekly))
     #expect(try #require(factors.dayOfMonth.min()) > 0.75)
     #expect(try #require(factors.dayOfMonth.max()) < 1.6)
   }

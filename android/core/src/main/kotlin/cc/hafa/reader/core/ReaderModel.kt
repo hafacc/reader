@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -94,6 +95,9 @@ interface ReaderPreferences {
 
     /** The font for article text and titles on this device; not synced. */
     var readingFont: ReadingFont
+
+    /** Whether a late check probably missed articles and the person has not been told; not synced. */
+    var delayPending: Boolean
 }
 
 /** The font for article text and titles; the rest of the interface stays in Public Sans. */
@@ -125,8 +129,11 @@ fun markedHttp(feed: Feed): Feed =
         feed
     }
 
-/** Time between checks of due feeds while the app is on screen, in milliseconds: as often as the extension's timer wakes. */
+/** Time between checks of due feeds while the app is on screen, in milliseconds. */
 const val DUE_CHECK_MS = 5 * 60_000L
+
+// How far past its time limit, in milliseconds, a fetch must end to show the system froze it.
+private const val FROZEN_MARGIN_MS = 10_000L
 
 /** Shortest time the refreshing marks stay on, so a quick check is still seen. */
 private const val MIN_REFRESH_MS = 700L
@@ -209,8 +216,17 @@ class ReaderModel(
     /** Everything the reader holds. */
     val state: StateFlow<ReaderState> = mutableState.asStateFlow()
 
+    private val mutableDelayPending = MutableStateFlow(preferences.delayPending)
+
+    /** Whether a late check probably missed articles and the person has not been told (see [takeDelayPrompt]). */
+    val delayPending: StateFlow<Boolean> = mutableDelayPending.asStateFlow()
+
     /** Whether the device asks to save data, so no picture is fetched ahead. */
     fun savesData(): Boolean = savingData()
+
+    // When a check last found the device without a network, in milliseconds since the epoch.
+    @Volatile
+    private var offlineAt = 0L
 
     private val loadLock = Mutex()
     private val writes = Channel<suspend () -> Unit>(Channel.UNLIMITED)
@@ -1004,30 +1020,55 @@ class ReaderModel(
      */
     suspend fun queueDue() {
         if (state.value.loaded) {
-            queue.enqueue(dueRequests(clock()))
+            val now = clock()
+            queue.enqueue(backgroundRequests(scheduledFeeds().filter { feed -> feed.schedule.nextFetch <= now }, now))
             if (queue.busy()) {
                 onBackgroundWork()
             }
         }
     }
 
-    /** Check the feeds whose schedule says they are due, through the same queue, and wait until they are saved. */
+    /**
+     * Check the feeds whose schedule says they are due, and those that may go
+     * along with them (see [wakeBatch]), through the same queue, and wait until
+     * they are saved.
+     */
     suspend fun refreshDue() {
         val now = clock()
-        val due = state.value.loaded || store.loadFeeds().any { feed -> feed.schedule.nextFetch <= now && !isPlainHttp(feed.url) }
-        if (due) {
+        fun batch(feeds: List<Feed>) = wakeBatch(feeds.filter { feed -> !isPlainHttp(feed.url) }, now) { feed -> feed.schedule }
+        if (state.value.loaded || batch(store.loadFeeds()).isNotEmpty()) {
             load()
-            queue.enqueue(dueRequests(now)).forEach { (check, _) -> check.stored.await() }
+            queue.enqueue(backgroundRequests(batch(state.value.feeds), now)).forEach { (check, _) -> check.stored.await() }
         }
     }
 
-    /** Background checks of the feeds due at [now]; plain http feeds are never due. */
-    private fun dueRequests(now: Long): List<CheckRequest> =
-        state.value.feeds
-            .filter { feed -> feed.schedule.nextFetch <= now && !isPlainHttp(feed.url) }
-            .map { feed ->
-                CheckRequest(feed.id, refreshProbability(feed.schedule, now), foreground = false, timeoutMs = FETCH_TIMEOUT_MS)
-            }
+    /** The feeds on the schedule; plain http ones never are. */
+    private fun scheduledFeeds(): List<Feed> = state.value.feeds.filter { feed -> !isPlainHttp(feed.url) }
+
+    /** When to set the background alarm, now set for [setFor] if it is (see [nextAlarmAt]); null with no feeds. */
+    suspend fun nextAlarm(setFor: Long? = null): Long? {
+        load()
+        return nextAlarmAt(scheduledFeeds().map { feed -> feed.schedule }, clock(), setFor)
+    }
+
+    /**
+     * Whether to tell the person that the system holds back checks and articles
+     * were probably missed: once per [delayPending], and never while the system
+     * does not hold the app back, which [restricted] says.
+     */
+    fun takeDelayPrompt(restricted: Boolean): Boolean {
+        val pending = mutableDelayPending.getAndUpdate { false }
+        if (pending) {
+            preferences.delayPending = false
+        }
+        return pending && restricted
+    }
+
+    /** Background checks of [feeds], those likeliest to have lost articles first. */
+    private fun backgroundRequests(feeds: List<Feed>, now: Long): List<CheckRequest> =
+        feeds.map { feed ->
+            CheckRequest(feed.id, lossProbability(feed.schedule, now), foreground = false, timeoutMs = FETCH_TIMEOUT_MS)
+        }
 
     /**
      * Wait until every queued check, including those a refresh left to the
@@ -1511,6 +1552,7 @@ class ReaderModel(
 
     /** Fetch and judge one feed; null when the fetch ran out of a time shorter than the full one. */
     private suspend fun checkFeed(feed: Feed, timeoutMs: Long): FinishedCheck? {
+        val startedAt = clock()
         val outcome = try {
             fetcher.fetch(feed.url, feed.schedule.etag, feed.schedule.lastModified, timeoutMs)
         } catch (cancelled: CancellationException) {
@@ -1524,7 +1566,18 @@ class ReaderModel(
             null
         } else {
             val now = clock()
-            FinishedCheck(feed, withContext(workDispatcher) { checkOutcome(feed.schedule, feed.url, outcome, now) }, now)
+            val unanswered = outcome.status == 0 && !outcome.insecure
+            // With no network, or frozen by the system partway, the site was not at fault, so the feed stays due rather
+            // than backing off.
+            val result = if (unanswered && !online()) {
+                offlineAt = now
+                CheckResult(feed.schedule, null)
+            } else if (unanswered && now - startedAt > timeoutMs + FROZEN_MARGIN_MS) {
+                CheckResult(feed.schedule, null)
+            } else {
+                withContext(workDispatcher) { checkOutcome(feed.schedule, feed.url, outcome, now) }
+            }
+            FinishedCheck(feed, result, now)
         }
     }
 
@@ -1534,6 +1587,10 @@ class ReaderModel(
     /** Save checks: each feed's schedule, any new articles, its name and picture, and its status, in one write. */
     private suspend fun applyChecks(batch: List<FinishedCheck>) {
         applyLock.withLock {
+            if (batch.any { finished -> wasDelayed(finished.feed.schedule, finished.result, finished.checkedAt, offlineAt) }) {
+                preferences.delayPending = true
+                mutableDelayPending.value = true
+            }
             val known = state.value.entries.mapTo(HashSet()) { entry -> entry.id }
             val pulled = withContext(workDispatcher) {
                 batch.mapNotNull { finished ->
