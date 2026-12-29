@@ -772,8 +772,9 @@ and says nothing. Web with the extension closed gets nothing until a device open
   iPhone icon has dark and tinted forms on black),
   `web/src/lib/components/logo.svelte`, the Android launcher vectors.
 - **Store build:** `bun pack` in `extension/` builds `reader-extension.zip`
-  without the `key` (the store listing's public key) or the localhost entry in the web app's allowed
-  origins.
+  from `manifest.json` as it is, which lets in only the published site. `bun export` builds "Reader
+  (dev)" for loading unpacked: `manifest.dev.json` adds localhost and a `key` of its own, so it has
+  its own id and installs beside the store's; the web app talks to it under `bun dev`.
 
 ## Cost
 

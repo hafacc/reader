@@ -11,7 +11,7 @@ to it with `chrome.runtime.sendMessage` (message types in
 cd ../shared && bun install   # the extension imports shared/src
 cd ../extension
 bun install
-bun export      # bundles to dist/
+bun export      # development build in dist/
 bun lint        # type-check and biome
 bun pack        # reader-extension.zip for the Web Store
 bun icons       # icons/ from ../design/icons/logo.svg; needs rsvg-convert
@@ -29,12 +29,18 @@ check in `outcomeOf` stays as a backstop.
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
 2. **Load unpacked** → pick `extension/dist`.
-3. The card shows the extension **ID**, `ehmpednijaggcbpmjldkdookepbjindc`.
+3. The card shows the extension as "Reader (dev)", with the **ID**
+   `cgpafkjcjgfopjjjooccdcfkepmlpmjo`.
 
 ## The ID
 
-`manifest.json` carries the Chrome Web Store listing's public key as `key`
-(store dashboard → Package → View public key, as one base64 line), so an
-unpacked build has the same ID as the store's, which `web/src/lib/config.ts`
-expects. `bun pack` leaves `key` out of the upload, which the store requires,
-and `http://localhost/*` out of the pages that may message it.
+The store version's ID is `ehmpednijaggcbpmjldkdookepbjindc`, the Chrome Web
+Store listing's. An unpacked build, named "Reader (dev)", has its own ID,
+`cgpafkjcjgfopjjjooccdcfkepmlpmjo`, fixed by the public key `manifest.dev.json`
+carries as `key` (no private key is kept; an unpacked build needs none), so
+both can be installed at once. The web app's dev server (`bun dev`) talks to
+the dev ID, a built site to the store's, so `bun preview` finds no extension:
+the store's answers only https://reader.hafa.cc. `bun export` merges
+`manifest.dev.json` over `manifest.json`, adding that key, the name and
+`http://localhost/*` to the pages that may message it; `bun pack` uploads
+`manifest.json` as it is.

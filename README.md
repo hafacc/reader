@@ -27,12 +27,12 @@ dependencies resolve from `shared/node_modules`.
 1. `cd shared && bun install`
 2. `cd extension && bun install && bun export`
 3. In Chrome open `chrome://extensions`, turn on Developer mode, choose
-   "Load unpacked" and pick `extension/dist`. The manifest carries the Web Store
-   listing's public key, so the extension gets the id the web app expects.
+   "Load unpacked" and pick `extension/dist`. It installs as "Reader (dev)", with its
+   own id, beside the Web Store's; `bun dev` talks only to it.
 4. `cd web && bun install && bun dev`, then open http://localhost:5173.
 
-`bun pack` in `extension/` builds `reader-extension.zip` for the Web Store: no
-`key` (the store sets it) and no localhost.
+`bun pack` in `extension/` builds `reader-extension.zip` for the Web Store,
+which answers only the published site.
 
 ## Releases
 
