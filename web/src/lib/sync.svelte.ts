@@ -2,6 +2,7 @@ import { type FirebaseSettings, firebaseConfig } from "./config.ts";
 import { copy } from "./copy.ts";
 import { accountPhoto } from "./photo.ts";
 import { rememberSignedIn, wasSignedIn } from "./signed-in.ts";
+import type { AccountProvider } from "./sync/accounts.ts";
 import type { Retention } from "./sync/documents.ts";
 import { errorSummary } from "./sync/errors.ts";
 import type { Engine } from "./sync/firebase.ts";
@@ -22,6 +23,17 @@ export function startRetryMs(failures: number): number {
   return Math.min(START_RETRY_MS * 2 ** failures, START_RETRY_LIMIT_MS);
 }
 
+/** Why a sign-in did not happen; "email-in-use" when its email belongs to an account that signs in another way. */
+export type SignInProblem = "" | "failed" | "blocked" | "email-in-use";
+
+/** Why a sign-in was not connected; "in-use" when it belongs to another account, "email-in-use" when its email does. */
+export type ConnectProblem =
+  | ""
+  | "failed"
+  | "blocked"
+  | "in-use"
+  | "email-in-use";
+
 /** Engines this module started, stopped when it is replaced by a hot reload in development. */
 const liveEngines = new Set<Engine>();
 import.meta.hot?.dispose(() => {
@@ -32,7 +44,7 @@ import.meta.hot?.dispose(() => {
 });
 
 /**
- * Optional Google sign-in and Firestore sync.
+ * Optional sign-in with Google or Apple, and Firestore sync.
  *
  * Firebase is loaded only when someone heads for sign-in (`preload`), signs
  * in, or comes back on a later visit after they did, so signed-out use never
@@ -41,20 +53,34 @@ import.meta.hot?.dispose(() => {
 export class Sync {
   /** How sync is doing. */
   status = $state<SyncStatus>("off");
-  /** The signed-in account's email; empty when signed out. */
+  /** Whether an account is signed in; its email can be empty even so. */
+  hasAccount = $state(false);
+  /** The signed-in account's email; empty when signed out, or when the sign-in gave none. */
   email = $state("");
+  /** The signed-in account's name; empty when it gave none. */
+  name = $state("");
+  /** The sign-ins connected to the account; empty when signed out. */
+  providers = $state<readonly AccountProvider[]>([]);
   /** The signed-in account's picture, https only and sized for the avatar; empty when none. */
   photo = $state("");
   /** Whether entries older than the last 90 days are still loading. */
   loadingOlder = $state(false);
-  /** Whether the last sign-in attempt failed. */
-  signInFailed = $state(false);
-  /** Whether the browser blocked the last sign-in window. */
-  popupBlocked = $state(false);
+  /** Why the last sign-in did not happen; empty when it did, or was closed. */
+  signInProblem = $state<SignInProblem>("");
+  /** Whether another sign-in is being connected. */
+  connecting = $state(false);
+  /** Why the last sign-in was not connected; empty when it was, or was closed. */
+  connectProblem = $state<ConnectProblem>("");
   /** Whether the account is being deleted. */
   deleting = $state(false);
-  /** Whether the last attempt to delete the account failed. */
-  deleteFailed = $state(false);
+  /**
+   * Why the last attempt to delete the account changed nothing or stopped;
+   * empty when it worked, or was closed. "failed" while signed out means the
+   * account's data is gone but the account itself is not.
+   */
+  deleteProblem = $state<"" | "failed" | "blocked">("");
+  /** Whether the account was deleted while Apple kept listing the app, which the person can remove. */
+  appleListed = $state(false);
   /** How long the signed-in account keeps entries. */
   retention = $state<Retention>("forever");
   /** Whether the signed-in account's feeds have arrived from the server since signing in. */
@@ -85,7 +111,12 @@ export class Sync {
 
   /** Whether an account is signed in. */
   get signedIn(): boolean {
-    return this.email !== "" || this.status === "connecting";
+    return this.hasAccount || this.status === "connecting";
+  }
+
+  /** What names the account: its email, else its name; empty when Apple gave neither. */
+  get accountLabel(): string {
+    return this.email || this.name;
   }
 
   /** Words for the current status. */
@@ -121,23 +152,65 @@ export class Sync {
     });
   }
 
-  /** Sign in with Google and start syncing; whether it failed or was blocked, with a message to show. */
-  async signIn(): Promise<boolean> {
-    this.signInFailed = false;
-    this.popupBlocked = false;
+  /** Sign in with a provider and start syncing; whether there is a problem to show. */
+  async signIn(provider: AccountProvider): Promise<boolean> {
+    this.signInProblem = "";
+    this.connectProblem = "";
+    this.deleteProblem = "";
+    this.appleListed = false;
     this.signingIn = true;
     try {
       const engine = await this.load();
-      this.popupBlocked = (await engine.signIn()) === "blocked";
-      this.awaited = !this.popupBlocked;
+      const result = await engine.signIn(provider);
+      if (result === "blocked" || result === "email-in-use") {
+        this.signInProblem = result;
+      } else {
+        this.awaited = true;
+      }
     } catch (error) {
       console.error("Reader sign-in failed:", error);
-      this.signInFailed = true;
+      this.signInProblem = "failed";
     } finally {
       this.signingIn = false;
-      rememberSignedIn(this.email !== "");
+      rememberSignedIn(this.hasAccount);
     }
-    return this.signInFailed || this.popupBlocked;
+    return this.signInProblem !== "";
+  }
+
+  /** Connect another sign-in to the signed-in account, so either one opens it. */
+  async connect(provider: AccountProvider): Promise<void> {
+    this.connectProblem = "";
+    this.connecting = true;
+    try {
+      const engine = await this.engine;
+      const result = await engine?.connect(provider);
+      if (
+        result === "blocked" ||
+        result === "in-use" ||
+        result === "email-in-use"
+      ) {
+        this.connectProblem = result;
+      }
+    } catch (error) {
+      console.error("Reader could not connect a sign-in:", error);
+      this.connectProblem = "failed";
+    } finally {
+      this.connecting = false;
+    }
+  }
+
+  /** Read which sign-ins the account has, as when it opens: another device may have connected one. */
+  async refreshAccount(): Promise<void> {
+    this.connectProblem = "";
+    try {
+      const engine = await this.engine;
+      await engine?.refresh();
+    } catch (error) {
+      console.debug(
+        "Reader sync: could not read the account again",
+        errorSummary(error),
+      );
+    }
   }
 
   /** With a different account waiting, replace this device's data with that account's. */
@@ -149,18 +222,25 @@ export class Sync {
 
   /**
    * Delete the signed-in account and everything stored under it, then sign
-   * out; everything on this device stays.
+   * out; everything on this device stays. Closing the sign-in that confirms it
+   * changes nothing.
    */
   async deleteAccount(): Promise<void> {
     this.deleting = true;
-    this.deleteFailed = false;
+    this.deleteProblem = "";
+    this.appleListed = false;
     try {
       const engine = await this.engine;
-      await engine?.deleteAccount();
-      rememberSignedIn(false);
+      const result = await engine?.deleteAccount();
+      if (result === "blocked") {
+        this.deleteProblem = "blocked";
+      } else if (result !== "closed") {
+        this.appleListed = result === "apple-listed";
+        rememberSignedIn(false);
+      }
     } catch (error) {
       console.error("Reader could not delete the account:", error);
-      this.deleteFailed = true;
+      this.deleteProblem = "failed";
     } finally {
       this.deleting = false;
     }
@@ -274,13 +354,16 @@ export class Sync {
 
   private report(update: SyncReport): void {
     this.status = update.status;
+    this.hasAccount = update.signedIn;
     this.email = update.email;
+    this.name = update.name;
+    this.providers = update.providers;
     this.photo = accountPhoto(update.photoUrl);
     this.loadingOlder = update.loadingOlder;
     this.retention = update.retention;
     this.feedsKnown = update.feedsKnown;
     this.caughtUp = update.caughtUp;
-    if (update.email !== "") {
+    if (update.signedIn) {
       rememberSignedIn(true);
     } else if (update.status === "off" && !this.signingIn) {
       rememberSignedIn(false);

@@ -279,7 +279,7 @@ private struct EmptyList: View {
     let sync = app.syncUi
     let report = sync.report
     let arriving =
-      !report.email.isEmpty && !report.feedsKnown
+      report.signedIn && !report.feedsKnown
       && [.connecting, .syncing, .synced].contains(report.status)
     if !firstRun {
       ContentUnavailableView {
@@ -314,15 +314,22 @@ private struct EmptyList: View {
         .controlSize(.large)
         if !sync.signedIn && app.signInAvailable {
           VStack(spacing: 8) {
-            Text(Copy.firstRunSignInLine)
+            Text("\(Copy.firstRunSignInLine) \(Copy.firstRunSignIn).")
               .font(.subheadline)
+              .multilineTextAlignment(.center)
               .foregroundStyle(.secondary)
-            Button(Copy.firstRunSignIn, systemImage: "person.crop.circle") {
-              app.signIn()
+            ForEach(AccountProvider.allCases, id: \.self) { provider in
+              ProviderButton(provider: provider) { app.signIn(with: provider) }
             }
-            .buttonStyle(.glass)
           }
+          .frame(maxWidth: 320)
           .padding(.top, 24)
+          .onChange(of: sync.signInProblem) { _, problem in
+            // there is no room here for why sign-in failed; the account screen says it
+            if problem != nil && !app.path.contains(.account) {
+              app.show(.account)
+            }
+          }
         }
         Button(Copy.contactUs) {
           app.show(.contact)

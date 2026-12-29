@@ -55,16 +55,59 @@ struct FeedIcon: View {
   }
 }
 
-/// The signed-in account as a round badge: its photo over its email's first letter, which shows
-/// while the photo loads, when there is none or when it fails; with a dot for the sync status,
-/// pulsing while at work.
+/// Signs in with one provider, in its own colors and with its own logo; the two are the same size.
+struct ProviderButton: View {
+  /// The corner radius of every provider's button.
+  static let cornerRadius: CGFloat = 12
+
+  /// Whose sign-in it opens.
+  let provider: AccountProvider
+  /// What a tap does.
+  let action: () -> Void
+
+  @Environment(\.isEnabled) private var isEnabled
+
+  var body: some View {
+    Group {
+      switch provider {
+      case .apple:
+        AppleButton(action: action)
+      case .google:
+        Button(action: action) {
+          HStack(spacing: 7) {
+            Image("GoogleMark")
+              .resizable()
+              .frame(width: 17, height: 17)
+              .accessibilityHidden(true)
+            Text(Copy.syncContinueGoogle)
+              .font(.system(size: 17, weight: .medium))
+              .lineLimit(1)
+              .minimumScaleFactor(0.6)
+          }
+          .foregroundStyle(Color.primary)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(
+            Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: Self.cornerRadius)
+          )
+          .overlay {
+            RoundedRectangle(cornerRadius: Self.cornerRadius).strokeBorder(Color(.separator))
+          }
+          .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .frame(height: 44)
+    .opacity(isEnabled ? 1 : 0.6)
+  }
+}
+
+/// The signed-in account as a round badge: its photo over its letter, or a person when it has
+/// neither, which shows while the photo loads, when there is none or when it fails; with a dot for
+/// the sync status, pulsing while at work.
 struct AccountAvatar: View {
-  /// The account's email.
-  let email: String
-  /// The account's photo address from the sign-in.
-  let photoUrl: String
-  /// How sync is doing.
-  let status: SyncStatus
+  /// The signed-in account.
+  let report: SyncReport
   /// The badge's side.
   var size: CGFloat = 28
 
@@ -72,14 +115,22 @@ struct AccountAvatar: View {
   @Environment(\.displayScale) private var displayScale
 
   var body: some View {
+    let status = report.status
     let pulsing = !reduceMotion && (status == .syncing || status == .connecting)
+    let initial = accountInitial(email: report.email, name: report.name)
     ZStack {
       Circle().fill(Color.accentColor)
-      Text(email.prefix(1).uppercased())
-        .font(.system(size: size / 2, weight: .semibold))
-        .foregroundStyle(.white)
+      Group {
+        if initial.isEmpty {
+          Image(systemName: "person.fill")
+        } else {
+          Text(initial)
+        }
+      }
+      .font(.system(size: size / 2, weight: .semibold))
+      .foregroundStyle(.white)
       RemoteImage(
-        address: avatarPhotoAddress(photoUrl, sizePx: Int(size * displayScale)),
+        address: avatarPhotoAddress(report.photoUrl, sizePx: Int(size * displayScale)),
         placeholder: { Color.clear })
     }
     .frame(width: size, height: size)

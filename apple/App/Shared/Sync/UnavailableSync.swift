@@ -16,17 +16,27 @@ final class UnavailableSync: AccountAuth, SyncBackend {
   /// Sync without Firebase.
   init() {}
 
-  func signIn() async throws -> SignInResult {
+  func signIn(with provider: AccountProvider) async throws -> SignInResult {
     throw SyncUnavailableError()
   }
 
   func signOut() async throws {}
 
-  func ensureRecentSignIn() async throws {
+  func connect(_ provider: AccountProvider) async throws -> ConnectResult {
     throw SyncUnavailableError()
   }
 
-  func deleteUser() async throws {
+  func refresh() async throws {}
+
+  func confirm(with provider: AccountProvider) async throws -> Bool {
+    throw SyncUnavailableError()
+  }
+
+  func revokeApple() async throws {
+    throw SyncUnavailableError()
+  }
+
+  func deleteUser() async throws -> Bool {
     throw SyncUnavailableError()
   }
 

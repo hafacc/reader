@@ -127,6 +127,8 @@ final class FakeAccount: AccountStore {
   var bodyLookups = 0
   // Whether emptying the account fails, as when offline.
   var deleteDataFails = false
+  // Told when the account is emptied, to see it in order with the sign-in's steps.
+  var onEmpty: () -> Void = {}
   // How many of the next pages of a retention pass fail to read.
   var failingExpiryPages = 0
   private var serverTime: Int64 = 1_000
@@ -405,6 +407,7 @@ final class FakeAccount: AccountStore {
     if deleteDataFails {
       throw TestFailure(message: "could not empty the account")
     } else {
+      onEmpty()
       subscriptions = [:]
       settings = [:]
       entries = [:]
@@ -419,6 +422,18 @@ final class FakeAuth: AccountAuth {
   var nextUid = "alice"
   var chooserClosed = false
   var deleteFails = false
+  var revokeFails = false
+  // whether deleting wants a more recent sign-in the first time, and closing that one
+  var tooOld = false
+  var secondChooserClosed = false
+  // what the sign-in gives, and how signing in and connecting end when not as asked
+  var nextEmail: String?
+  var signInEnds = SignInResult.signedIn
+  var connectEnds = ConnectResult.connected
+  var connectFails = false
+  // sign-ins connected on another device, seen on the next refresh
+  var connectedElsewhere: Set<AccountProvider> = []
+  var steps: [String] = []
 
   init(signedIn: String? = nil) {
     state = WatchedValue(
@@ -426,29 +441,57 @@ final class FakeAuth: AccountAuth {
         known: true, uid: signedIn, email: signedIn.map { uid in "\(uid)@example.com" } ?? ""))
   }
 
-  func signIn() async throws -> SignInResult {
-    state.value = AuthState(
-      known: true, uid: nextUid, email: "\(nextUid)@example.com",
-      photoUrl: "https://lh3.googleusercontent.com/a/\(nextUid)=s96-c")
-    return .signedIn
+  func signIn(with provider: AccountProvider) async throws -> SignInResult {
+    if signInEnds == .signedIn {
+      state.value = AuthState(
+        known: true, uid: nextUid, email: nextEmail ?? "\(nextUid)@example.com",
+        photoUrl: provider == .google
+          ? "https://lh3.googleusercontent.com/a/\(nextUid)=s96-c" : "",
+        providers: [provider])
+    }
+    return signInEnds
+  }
+
+  func connect(_ provider: AccountProvider) async throws -> ConnectResult {
+    if connectFails {
+      throw TestFailure(message: "could not connect")
+    } else if connectEnds == .connected {
+      state.value.providers.insert(provider)
+    }
+    return connectEnds
+  }
+
+  func refresh() async throws {
+    state.value.providers.formUnion(connectedElsewhere)
   }
 
   func signOut() async throws {
     state.value = AuthState(known: true)
   }
 
-  func ensureRecentSignIn() async throws {
-    if chooserClosed {
-      throw TestFailure(message: "sign-in for deleting was closed")
+  func confirm(with provider: AccountProvider) async throws -> Bool {
+    steps.append("confirm \(provider.rawValue)")
+    return !chooserClosed
+  }
+
+  func revokeApple() async throws {
+    steps.append("revoke")
+    if revokeFails {
+      throw TestFailure(message: "could not revoke")
     }
   }
 
-  func deleteUser() async throws {
+  func deleteUser() async throws -> Bool {
+    steps.append("delete")
     if deleteFails {
       throw TestFailure(message: "could not delete the sign-in")
+    } else if tooOld {
+      tooOld = false
+      chooserClosed = secondChooserClosed
     } else {
       deleted = true
     }
+    return deleted
   }
 }
 

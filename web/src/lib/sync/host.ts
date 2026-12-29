@@ -1,4 +1,5 @@
 import type { Entry, Feed, SavedSettings } from "../types.ts";
+import type { AccountProvider } from "./accounts.ts";
 import type { Retention } from "./documents.ts";
 
 /** How sync is doing, for the status shown in the app. */
@@ -15,8 +16,14 @@ export type SyncStatus =
 /** What the sync engine tells the app about itself. */
 export interface SyncReport {
   status: SyncStatus;
-  /** The signed-in account's email; empty when signed out. */
+  /** Whether an account is signed in; its email can be empty even so. */
+  signedIn: boolean;
+  /** The signed-in account's email; empty when signed out, or when the sign-in gave none. */
   email: string;
+  /** The signed-in account's name; empty when it gave none. */
+  name: string;
+  /** The sign-ins connected to the account; empty when signed out. */
+  providers: readonly AccountProvider[];
   /** The signed-in account's picture as the sign-in gives it; empty when none. */
   photoUrl: string;
   /** Whether entries older than the recent window are still being loaded. */

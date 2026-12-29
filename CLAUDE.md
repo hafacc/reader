@@ -1,7 +1,7 @@
 # Reader — project context
 
 An RSS reader that works with no account: every client fetches feeds itself
-and keeps everything on the device. Google sign-in (Firebase Auth) only turns
+and keeps everything on the device. Google or Apple sign-in (Firebase Auth) only turns
 on sync through Firestore. No server code. The design, data model and sync
 algorithm are in `PLAN.md`; read it before changing behavior.
 
@@ -13,13 +13,13 @@ algorithm are in `PLAN.md`; read it before changing behavior.
 - `extension/` — Chrome MV3 extension: fetches feeds and runs the per-feed
   schedule for the web app (`externally_connectable`). No UI.
 - `android/` — Android Studio project: Kotlin + Compose, `:core` (JVM, ports
-  of `shared/src` and the web's sync) + `:app`. Works on its own; Google
-  sign-in turns on sync (Firebase settings in `SyncConfig.kt`, steps in
+  of `shared/src` and the web's sync) + `:app`. Works on its own; signing
+  in with Google or Apple turns on sync (Firebase settings in `SyncConfig.kt`, steps in
   `android/README.md`).
 - `apple/` — the iPhone app: SwiftUI, iOS 26, XcodeGen (`project.yml`; the
   generated `Reader.xcodeproj` is committed, since Xcode Cloud builds it).
   `ReaderCore/` is a Swift package of ports of Android's `:core`, tested
-  against `shared/fixtures`. Works on its own; Google sign-in turns on sync
+  against `shared/fixtures`. Works on its own; signing in with Google or Apple turns on sync
   (settings in `App/Shared/Sync/SyncConfig.swift`, steps in `apple/README.md`).
   See `apple/CLAUDE.md`.
 - `shared/` — TypeScript the web app and extension import directly, and

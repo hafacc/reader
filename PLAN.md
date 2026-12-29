@@ -18,15 +18,17 @@ fetches feeds itself and syncs through Firebase.
   next feed or group, `g a` and `g s` go to All items and Starred, `Esc` closes.
 - **Standalone first:** every client (web with the extension, Android, iOS)
   works completely with no account: feeds, history, read state and search all
-  live in its local database. Signing in with Google only turns on upload and
+  live in its local database. Signing in only turns on upload and
   sync; signed-out data stays on the device. Signing in uploads what is already
   on the device and merges it with what the account has.
-- **Sync:** Firebase Auth (Google sign-in) plus Firestore. No Cloud Functions.
+- **Sync:** Firebase Auth (sign-in with Google or Apple) plus Firestore. No Cloud Functions.
   The web app loads Firebase only once someone signs in (`web/src/lib/sync/`);
-  Android signs in through Credential Manager (`android/core/.../sync/`), the
+  for Google, Android signs in through Credential Manager (`android/core/.../sync/`), the
   iPhone app through Google's page in the system sign-in sheet (the code flow
   with PKCE against the project's iOS client, `apple/App/iOS/GoogleSignIn.swift`),
-  both handing Google's id token to Firebase. The
+  both handing Google's id token to Firebase. For Apple, the iPhone app uses the
+  system's own sheet with a hashed nonce (`apple/App/iOS/AppleSignIn.swift`), and
+  the web app and Android Firebase's page. The
   extension has no Firebase code. Rules and setup steps are in `firebase/`.
 - **Fetching:** the device does it. Web requires the extension (cross-site reads);
   native apps fetch directly.
@@ -182,16 +184,39 @@ from a device.
   straight away, then older pages in the background with a short pause between
   them, so first sync stays fast however long the history is. Progress is kept,
   so a reload carries on where it stopped.
+- **Two sign-ins, one account:** the account screen shows which of Google and
+  Apple open the account and offers to connect the missing one (Firebase's
+  account linking, so the uid, and the data under it, stay the same). Nothing
+  disconnects one. A sign-in that already opens another Reader account is left
+  there: accounts are never merged or deleted, and the screen links to
+  https://reader.hafa.cc/delete for deleting the other account, since doing that
+  in the app itself would mean first giving up what this device holds. A sign-in
+  whose email alone belongs to another account gets its own message.
+  Firebase itself opens the same account for two sign-ins with the same email
+  when it trusts both (Apple, and Google for gmail.com addresses); otherwise
+  a Google sign-in that comes second is refused, with a message to use Apple and
+  connect Google there, and an Apple one that comes second opens the account but
+  takes Google's place until Google is connected again. An Apple Account can hide
+  its email or give none, so signed in is its own state in the sync report, never
+  read off the email. On Android, Apple's page is another app's, and the system may
+  end Reader behind it: how it went, problems included, is picked up when Reader
+  starts again, except for a deletion, which then has not started.
 - **Account deletion:** Delete account in the sync section (pressed twice to
   confirm), or the public page https://reader.hafa.cc/delete (which Google
   Play requires; it works in any browser, with no extension and no reader
   data, and runs the same deletion code), first signs in again, straight from the press, so Firebase accepts
-  deleting the sign-in; closing that changes nothing. It then waits for writes
+  deleting the sign-in; closing that changes nothing. With Apple connected that
+  is always Apple's, since only a fresh Apple sign-in gives what is needed to
+  revoke Reader's access, which Apple requires; else it is Google's. Reader's access
+  to the Apple Account is revoked at once, since what Apple gives for it lasts five
+  minutes. It then waits for writes
   on their way, removes the user's subscriptions, entries and settings from
-  Firestore, the device's sync progress for that account, and the Firebase
-  sign-in itself, then signs out. If removing the documents fails, sync carries
+  Firestore, the device's sync progress for that account and the Firebase
+  sign-in itself, then signs out. If removing them took so long that Firebase
+  wants a newer sign-in, it asks once more, and revokes Apple's again. If Apple can't be told, the account is deleted
+  all the same and the app says so, with how to remove Reader at Apple. If removing the documents fails, sync carries
   on; if only removing the sign-in fails, the device signs out anyway (with the
-  failure shown), so its data is not uploaded into the emptied account. What is on the device stays. Bodies are shared and
+  failure shown while signed out), so its data is not uploaded into the emptied account. What is on the device stays. Bodies are shared and
   left alone; they are public article text. Expiring bodies (finite retention)
   clear themselves.
 - **Signing out** first sends queued changes and waits up to 5 seconds, when
@@ -624,8 +649,8 @@ and says nothing. Web with the extension closed gets nothing until a device open
   web learns each feed's next check, and whether the extension is checking, from
   its drain replies.
 - **First run:** with no feeds, the reader asks for a first feed and, below
-  that, offers sign-in ("Already use Reader?" and a "Sign in to sync your
-  feeds" button, the same sign-in as the sidebar's), for someone whose feeds
+  that, offers sign-in ("Already use Reader?", "Sign in to sync your feeds" and
+  the Google and Apple buttons of the account screen), for someone whose feeds
   are in an account. Signed in, it shows the sync status instead until the
   account's feeds have come from the server; an empty account, or sync that is
   offline or failing, gets the add prompt.
@@ -763,7 +788,9 @@ and says nothing. Web with the extension closed gets nothing until a device open
 - **Account picture:** when signed in, the sidebar's sync row and the account
   card show the Google account's picture in a round avatar (asked for at 96
   pixels, https only, without a referrer), with the email's first letter until
-  it loads and instead when there is none or it fails. The status dot sits on
+  it loads and instead when there is none (Apple gives none) or it fails. When
+  Apple hides the email or gives none, the letter is the name's, and with no name
+  either it is a person. The status dot sits on
   it. The picture's address comes with the sign-in and is not stored apart
   from it.
 - **Icon:** built on the feed symbol: a navy tile with an orange dot, a white

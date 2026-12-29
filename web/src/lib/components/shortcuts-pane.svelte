@@ -1,17 +1,21 @@
 <script lang="ts">
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
-  import LogIn from "@lucide/svelte/icons/log-in";
   import LogOut from "@lucide/svelte/icons/log-out";
   import X from "@lucide/svelte/icons/x";
+  import { untrack } from "svelte";
   import { feedbackUrl, sourceUrl } from "#lib/config.ts";
   import { copy } from "#lib/copy.ts";
   import type { Reader } from "#lib/reader.svelte.ts";
+  import { ACCOUNT_PROVIDERS } from "#lib/sync/accounts.ts";
   import { type Retention, retentionFromDays } from "#lib/sync/documents.ts";
   import type { SyncStatus as Status } from "#lib/sync/host.ts";
   import type { InfoPage } from "#lib/types.ts";
   import AccountAvatar from "./account-avatar.svelte";
+  import AppleListed from "./apple-listed.svelte";
   import ConfirmButton from "./confirm-button.svelte";
+  import InUse from "./in-use.svelte";
   import PhoneBar from "./phone-bar.svelte";
+  import ProviderButton from "./provider-button.svelte";
   import Segmented from "./segmented.svelte";
   import SyncStatus from "./sync-status.svelte";
 
@@ -35,10 +39,17 @@
   const sync = $derived(reader.sync);
 
   $effect(() => {
-    if (!sync.signedIn) {
+    if (sync.signedIn) {
+      // its own state is not what this waits on
+      untrack(() => reportFailure(sync.refreshAccount()));
+    } else {
       sync.preload();
     }
   });
+
+  const missingProviders = $derived(
+    ACCOUNT_PROVIDERS.filter((provider) => !sync.providers.includes(provider)),
+  );
 
   /** Show a failed account action in the usual sync notice. */
   function reportFailure(action: Promise<void>): void {
@@ -114,7 +125,7 @@
       <!-- on a phone the account screen's title is in its bottom bar alone -->
       <div class="hidden items-start justify-between gap-4 md:flex">
         <h1 class="font-reading text-3xl leading-tight font-bold">
-          {copy.shortcutsTitle}
+          {copy.accountTitle}
         </h1>
         <button
           type="button"
@@ -132,8 +143,14 @@
         <h2 class="hidden font-semibold md:block">{copy.syncHeading}</h2>
         {#if sync.status === "waiting"}
           <p class="text-muted">
-            {copy.syncSignedInAs}
-            <span class="text-ink">{sync.email}</span>
+            {#if sync.accountLabel}
+              {copy.syncSignedInAs}
+              <span class="text-ink [overflow-wrap:anywhere]"
+                >{sync.accountLabel}</span
+              >
+            {:else}
+              {copy.syncSignedInApple}
+            {/if}
           </p>
           <p>{copy.syncSwitchBody}</p>
           <div class="flex flex-wrap gap-2">
@@ -152,19 +169,26 @@
               {copy.syncSwitchCancel}
             </button>
           </div>
-        {:else if sync.email}
+        {:else if sync.hasAccount}
           <div class="flex w-full min-w-0 items-center gap-3">
             <AccountAvatar
               email={sync.email}
+              name={sync.name}
               photo={sync.photo}
               status={sync.status}
               size={40}
               big
             />
-            <span class="flex min-w-0 flex-col leading-snug">
-              <span class="text-muted">{copy.syncSignedInAs}</span>
-              <span class="text-ink truncate">{sync.email}</span>
-            </span>
+            {#if sync.accountLabel}
+              <span class="flex min-w-0 flex-col leading-snug">
+                <span class="text-muted">{copy.syncSignedInAs}</span>
+                <span class="text-ink [overflow-wrap:anywhere]"
+                  >{sync.accountLabel}</span
+                >
+              </span>
+            {:else}
+              <span>{copy.syncSignedInApple}</span>
+            {/if}
           </div>
           <p class="flex items-center gap-2">
             <SyncStatus
@@ -176,6 +200,45 @@
           {#if sync.loadingOlder}
             <p class="text-muted">{copy.syncLoadingOlder}</p>
           {/if}
+          <div class="flex w-full flex-col gap-2">
+            <span class="font-medium">{copy.syncSignIns}</span>
+            {#each sync.providers as provider (provider)}
+              <p class="flex justify-between gap-4">
+                <span
+                  >{provider === "google.com"
+                    ? copy.syncGoogle
+                    : copy.syncApple}</span
+                >
+                <span class="text-muted">{copy.syncConnected}</span>
+              </p>
+            {/each}
+            {#each missingProviders as provider (provider)}
+              <p class="text-muted">
+                {provider === "google.com"
+                  ? copy.syncConnectGoogle
+                  : copy.syncConnectApple}
+              </p>
+              <ProviderButton
+                {provider}
+                disabled={sync.connecting || sync.deleting}
+                onpress={() => reportFailure(sync.connect(provider))}
+              />
+              {#if sync.connectProblem}
+                <p class="text-danger" role="alert">
+                  {#if sync.connectProblem === "blocked"}
+                    {copy.syncPopupBlocked}
+                  {:else if sync.connectProblem === "failed"}
+                    {copy.syncConnectFailed}
+                  {:else}
+                    <InUse
+                      {provider}
+                      emailOnly={sync.connectProblem === "email-in-use"}
+                    />
+                  {/if}
+                </p>
+              {/if}
+            {/each}
+          </div>
           <div class="flex w-full flex-col gap-2">
             <span class="font-medium">{copy.retentionLabel}</span>
             <Segmented
@@ -201,24 +264,32 @@
             disabled={sync.deleting}
             onconfirm={() => sync.deleteAccount()}
           />
-          {#if sync.deleteFailed}
-            <p class="text-muted">{copy.syncDeleteFailed}</p>
+          {#if sync.deleteProblem}
+            <p class="text-muted" role="alert">
+              {sync.deleteProblem === "blocked"
+                ? copy.syncPopupBlocked
+                : copy.syncDeleteFailed}
+            </p>
           {/if}
         {:else}
           <p class="text-muted">{copy.syncExplain}</p>
-          <button
-            type="button"
-            class="border-line hover:bg-side flex items-center gap-1.5 rounded-lg border px-3 py-2"
-            disabled={sync.status === "connecting"}
-            onclick={() => sync.signIn()}
-          >
-            <LogIn class="size-3.5" />
-            {copy.syncSignIn}
-          </button>
-          {#if sync.popupBlocked}
-            <p class="text-muted">{copy.syncPopupBlocked}</p>
-          {:else if sync.signInFailed}
-            <p class="text-muted">{copy.syncSignInFailed}</p>
+          {#each ACCOUNT_PROVIDERS as provider (provider)}
+            <ProviderButton
+              {provider}
+              disabled={sync.status === "connecting"}
+              onpress={() => sync.signIn(provider)}
+            />
+          {/each}
+          {#if sync.signInProblem === "blocked"}
+            <p class="text-muted" role="alert">{copy.syncPopupBlocked}</p>
+          {:else if sync.signInProblem === "email-in-use"}
+            <p class="text-muted" role="alert">{copy.syncEmailInUse}</p>
+          {:else if sync.signInProblem === "failed"}
+            <p class="text-muted" role="alert">{copy.syncSignInFailed}</p>
+          {:else if sync.deleteProblem}
+            <p class="text-danger" role="alert">{copy.syncDeleteUnfinished}</p>
+          {:else if sync.appleListed}
+            <p class="text-muted" role="alert"><AppleListed /></p>
           {/if}
         {/if}
         <p class="text-muted flex flex-wrap gap-x-4 gap-y-1 text-xs">
@@ -249,6 +320,9 @@
       </section>
 
       <!-- on a phone this pane is the account screen: no key list -->
+      <h2 class="font-reading -mb-3 hidden text-lg font-bold md:block">
+        {copy.shortcutsTitle}
+      </h2>
       <ul class="divide-line hidden flex-col divide-y text-sm md:flex">
         {#each shortcuts as shortcut (shortcut.label)}
           <li class="flex items-center justify-between gap-4 py-2.5">

@@ -2,7 +2,7 @@
 
 The Reader app for Android phones, in Kotlin and Jetpack Compose. It works
 on its own: it fetches feeds itself and keeps everything on the device.
-Signing in with Google turns on sync with the web app and other devices.
+Signing in with Google or Apple turns on sync with the web app and other devices.
 
 - `core/` — plain JVM, no Android: feed parsing, filters, ids, the checking
   schedule and feed discovery (ports of `../shared/src`), and the reader's
@@ -23,13 +23,17 @@ in `../firebase/README.md`:
 1. In the Firebase console, Project settings, Your apps, add an Android app
    with package `cc.hafa.reader`, and add the SHA-1 fingerprints of the upload
    key, the Play app signing key (Play Console, App integrity) and the debug key
-   (`./gradlew :app:signingReport`). Google sign-in fails for a build whose key
+   (`./gradlew :app:signingReport`). Signing in fails for a build whose key
    is not listed.
 2. Copy the API key, the Android app id (`1:…:android:…`) and the project id
    into `SyncConfig`, and the OAuth client id of the project's web client
    (Authentication, Sign-in method, Google, Web SDK configuration) into
    `WEB_CLIENT_ID`. They are public, like the web app's settings; no
    `google-services.json` is used.
+
+Google sign-in goes through Credential Manager; Apple's is a page Firebase opens in
+a browser tab, and needs the Apple provider set up in `../firebase/README.md`
+(Sign in with Apple).
 
 The sync logic is tested against fakes; signing in and syncing with the
 `hafa-reader` project has not been tested end to end on a device.

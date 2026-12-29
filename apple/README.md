@@ -1,12 +1,12 @@
 # Reader for iPhone
 
 The Reader app for iPhone, in Swift and SwiftUI, iOS 26. It works on its own: it fetches feeds
-itself and keeps everything on the device. Signing in with Google turns on sync with the web app,
+itself and keeps everything on the device. Signing in with Google or Apple turns on sync with the web app,
 Android and other devices, through the same Firebase project.
 
 ```
 App/Shared/      Views, the app's model glue, SQLite storage, Firebase sync
-App/iOS/         iOS-only code: Google sign-in, background checks, web views
+App/iOS/         iOS-only code: Google and Apple sign-in, background checks, web views
 App/Resources/   Asset catalog (icon, colors) and privacy manifest
 Config/          Info.plist, xcconfigs (version, signing), icon script
 ReaderCore/      Swift package: ports of Android's :core, tested against ../shared/fixtures
@@ -67,9 +67,14 @@ Sync needs the iOS app's ids in `App/Shared/Sync/SyncConfig.swift`; until they a
    project `hafa-reader`, APIs & Services, Credentials, Create credentials, OAuth client ID, iOS,
    bundle id `cc.hafa.reader`.
 
-Sign-in is Google's page in the system's sign-in sheet (the code flow with PKCE against the iOS
+Google sign-in is Google's page in the system's sign-in sheet (the code flow with PKCE against the iOS
 client, ending at its reversed client id), whose id token signs in to Firebase. It needs no
 Google SDK and no server.
+
+Sign in with Apple is the system's own sheet. It needs the capability on the App ID
+(`Config/Reader.entitlements`, made from `project.yml`) and the Apple provider in Firebase, both
+in `../firebase/README.md` (Sign in with Apple). To see its screens without an account, use
+`-demoScreen account-apple` or `account-both`.
 
 ## Tests in CI (Xcode Cloud)
 

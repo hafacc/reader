@@ -7,11 +7,16 @@ import {
   GoogleAuthProvider,
   indexedDBLocalPersistence,
   initializeAuth,
+  linkWithPopup,
+  OAuthProvider,
   onAuthStateChanged,
   reauthenticateWithPopup,
+  reload,
+  revokeAccessToken,
   signInWithPopup,
   signOut,
   type User,
+  type UserCredential,
 } from "firebase/auth";
 import {
   type CollectionReference,
@@ -49,6 +54,12 @@ import {
 import type { DeletionBackend } from "../account-deletion.svelte.ts";
 import type { FirebaseSettings } from "../config.ts";
 import type { Entry } from "../types.ts";
+import {
+  type AccountDetails,
+  type AccountProvider,
+  accountDetails,
+  confirmingProvider,
+} from "./accounts.ts";
 import { BODIES, matches, shareable } from "./bodies.ts";
 import {
   ACCOUNT_SETTINGS_ID,
@@ -132,23 +143,38 @@ const ACCOUNT_COLLECTIONS = ["subscriptions", "entries", "settings"];
 const SIGN_OUT_WAIT_MS = 5000;
 
 /** How a sign-in attempt ended. */
-export type SignInResult = "signed-in" | "closed" | "blocked";
+export type SignInResult = "signed-in" | "closed" | "blocked" | "email-in-use";
+
+/** How connecting another sign-in to the account ended; nothing changed when it ("in-use") or its email ("email-in-use") belongs to another account. */
+export type ConnectResult =
+  | "connected"
+  | "closed"
+  | "blocked"
+  | "in-use"
+  | "email-in-use";
+
+/** How deleting an account ended: "apple-listed" when it is deleted but Apple could not be told to forget the app. */
+export type DeleteResult = "deleted" | "apple-listed" | "closed" | "blocked";
 
 /** The signed-in sync engine the app drives. */
 export interface Engine {
-  /** Sign in with Google in a pop-up window. */
-  signIn: () => Promise<SignInResult>;
+  /** Sign in with a provider in a pop-up window. */
+  signIn: (provider: AccountProvider) => Promise<SignInResult>;
+  /** Connect another sign-in to the signed-in account in a pop-up window; never touches another account. */
+  connect: (provider: AccountProvider) => Promise<ConnectResult>;
+  /** Read the account again, as when another device may have connected a sign-in. */
+  refresh: () => Promise<void>;
   /** With a different account waiting: replace this device's data with that account's, and sync it. */
   replaceLocal: () => Promise<void>;
   /** Sign out; data on this device stays. */
   signOut: () => Promise<void>;
   /**
    * Delete the signed-in account: its feeds, entries and settings in
-   * Firestore, this device's sync progress for it, and the Google sign-in
-   * itself, then sign out. Shared article text stays, and so does everything
-   * on this device.
+   * Firestore, this device's sync progress for it, Apple's grant to the app
+   * when Apple is connected, and the sign-in itself, then sign out. Shared
+   * article text stays, and so does everything on this device.
    */
-  deleteAccount: () => Promise<void>;
+  deleteAccount: () => Promise<DeleteResult>;
   /** Send local changes, when signed in. */
   queue: (change: LocalChange) => void;
   /** Download a shared body and check its hash; empty when unavailable. */
@@ -1309,16 +1335,47 @@ class Session {
   }
 }
 
-function isCancel(error: unknown): boolean {
-  return (
-    error instanceof FirebaseError &&
-    (error.code === "auth/popup-closed-by-user" ||
-      error.code === "auth/cancelled-popup-request")
-  );
+function hasCode(error: unknown, ...codes: string[]): boolean {
+  return error instanceof FirebaseError && codes.includes(error.code);
 }
 
-function isBlocked(error: unknown): boolean {
-  return error instanceof FirebaseError && error.code === "auth/popup-blocked";
+/** Wait for a sign-in window: what it gave, or "closed" or "blocked", which are not errors. */
+async function windowResult<Result>(
+  opened: Promise<Result>,
+): Promise<Result | "closed" | "blocked"> {
+  try {
+    return await opened;
+  } catch (error) {
+    if (hasCode(error, "auth/popup-blocked")) {
+      return "blocked";
+    } else if (
+      hasCode(
+        error,
+        "auth/popup-closed-by-user",
+        "auth/cancelled-popup-request",
+        // Cancel on Apple's own page
+        "auth/user-cancelled",
+      )
+    ) {
+      return "closed";
+    } else {
+      throw error;
+    }
+  }
+}
+
+/** Firebase's side of a provider, asking for no more than its usual name, email and, from Google, picture. */
+function authProvider(
+  provider: AccountProvider,
+): GoogleAuthProvider | OAuthProvider {
+  if (provider === "google.com") {
+    return new GoogleAuthProvider();
+  } else {
+    const apple = new OAuthProvider(provider);
+    apple.addScope("email");
+    apple.addScope("name");
+    return apple;
+  }
 }
 
 /** Delete every document of one collection, a page at a time. */
@@ -1379,20 +1436,52 @@ function forgetProgress(uid: string): void {
   }
 }
 
-/** Sign in with Google in a pop-up window; closing it is not an error. */
-export async function signInWithGoogle(auth: Auth): Promise<SignInResult> {
-  let result: SignInResult = "closed";
+/** Sign in with a provider in a pop-up window; closing it is not an error. */
+export async function signInWith(
+  auth: Auth,
+  provider: AccountProvider,
+): Promise<SignInResult> {
   try {
-    await signInWithPopup(auth, new GoogleAuthProvider());
-    result = "signed-in";
+    const result = await windowResult(
+      signInWithPopup(auth, authProvider(provider)),
+    );
+    return typeof result === "string" ? result : "signed-in";
   } catch (error) {
-    if (isBlocked(error)) {
-      result = "blocked";
-    } else if (!isCancel(error)) {
+    if (hasCode(error, "auth/account-exists-with-different-credential")) {
+      return "email-in-use";
+    } else {
       throw error;
     }
   }
-  return result;
+}
+
+/**
+ * Connect another sign-in to a signed-in account in a pop-up window, so either
+ * one opens it. One that belongs to another account is left there: accounts
+ * are never merged.
+ */
+export async function connectTo(
+  user: User,
+  provider: AccountProvider,
+): Promise<ConnectResult> {
+  try {
+    const result = await windowResult(
+      linkWithPopup(user, authProvider(provider)),
+    );
+    return typeof result === "string" ? result : "connected";
+  } catch (error) {
+    if (hasCode(error, "auth/credential-already-in-use")) {
+      return "in-use";
+    } else if (hasCode(error, "auth/email-already-in-use")) {
+      return "email-in-use";
+    } else if (hasCode(error, "auth/provider-already-linked")) {
+      // another device connected one since this page read the account
+      await reload(user);
+      return "connected";
+    } else {
+      throw error;
+    }
+  }
 }
 
 /** What the caller of `deleteAccountOf` does at each step. */
@@ -1405,37 +1494,112 @@ export interface DeleteSteps {
   emptied?: () => void;
 }
 
+/** Take back Apple's grant to the app with what confirming just gave; whether none is left, as when Apple is not connected. */
+async function revokeApple(
+  auth: Auth,
+  current: User,
+  confirmed: UserCredential,
+): Promise<boolean> {
+  const token =
+    confirmed.providerId === "apple.com"
+      ? OAuthProvider.credentialFromResult(confirmed)?.accessToken
+      : undefined;
+  let revoked = false;
+  if (!accountDetails(current).providers.includes("apple.com")) {
+    revoked = true;
+  } else if (token === undefined) {
+    console.error("Reader: Apple gave no token to revoke");
+  } else {
+    try {
+      await revokeAccessToken(auth, token);
+      revoked = true;
+    } catch (error) {
+      console.error(
+        "Reader could not revoke the Apple sign-in:",
+        errorSummary(error),
+      );
+    }
+  }
+  return revoked;
+}
+
+/** Sign in to the account once more in a pop-up window, with the sign-in that confirms deleting it. */
+function signInAgain(
+  current: User,
+): Promise<UserCredential | "closed" | "blocked"> {
+  const provider = confirmingProvider(accountDetails(current).providers);
+  return windowResult(reauthenticateWithPopup(current, authProvider(provider)));
+}
+
+/**
+ * Remove the user itself, signing in once more if Firebase finds the last time
+ * too long ago. Doing so with Apple grants access again, so that is taken back
+ * too; whether it was, or undefined when no second sign-in was needed.
+ */
+async function removeUser(
+  auth: Auth,
+  current: User,
+): Promise<boolean | undefined> {
+  try {
+    await deleteUser(current);
+    return undefined;
+  } catch (error) {
+    if (!hasCode(error, "auth/requires-recent-login")) {
+      throw error;
+    }
+    const confirmed = await signInAgain(current);
+    if (typeof confirmed === "string") {
+      throw error;
+    }
+    const forgotten = await revokeApple(auth, current, confirmed);
+    await deleteUser(current);
+    return forgotten;
+  }
+}
+
 /**
  * Delete a signed-in account, the one way both the app and the delete page
  * use. Signing in again opens straight from the click, before anything is
  * deleted, so Firebase accepts removing the sign-in; closing it changes
- * nothing. Then, once writes on their way have landed, the account's
+ * nothing. With Apple connected it is Apple's, whose token takes back Apple's
+ * grant at once, before it expires; a grant that cannot be revoked does not
+ * stop the deletion. Then, once writes on their way have landed, the account's
  * documents go, with this device's sync progress for it, then the sign-in
- * itself. It always ends signed out once the documents are gone, even when
- * removing the sign-in fails, so nothing is uploaded into the emptied account.
+ * itself, after signing in once more if emptying the account took so long that
+ * Firebase asks for it. It always ends signed out once the documents are gone,
+ * even when removing the sign-in fails, so nothing is uploaded into the
+ * emptied account.
  */
 export async function deleteAccountOf(
   firebase: Services,
   current: User,
   steps: DeleteSteps = {},
-): Promise<void> {
-  await reauthenticateWithPopup(current, new GoogleAuthProvider());
-  steps.stopping?.();
-  try {
-    await deleteAccountData(firebase.db, current.uid);
-  } catch (error) {
-    steps.kept?.();
-    throw error;
-  }
-  steps.emptied?.();
-  forgetProgress(current.uid);
-  if (lastAccount() === current.uid) {
-    forgetAccount();
-  }
-  try {
-    await deleteUser(current);
-  } finally {
-    await signOut(firebase.auth);
+): Promise<DeleteResult> {
+  const first = await signInAgain(current);
+  if (typeof first === "string") {
+    return first;
+  } else {
+    // Apple may have been connected on another device since this page read the account
+    await reload(current).catch(() => undefined);
+    steps.stopping?.();
+    const forgotten = await revokeApple(firebase.auth, current, first);
+    try {
+      await deleteAccountData(firebase.db, current.uid);
+    } catch (error) {
+      steps.kept?.();
+      throw error;
+    }
+    steps.emptied?.();
+    forgetProgress(current.uid);
+    try {
+      const again = await removeUser(firebase.auth, current);
+      if (lastAccount() === current.uid) {
+        forgetAccount();
+      }
+      return (again ?? forgotten) ? "deleted" : "apple-listed";
+    } finally {
+      await signOut(firebase.auth);
+    }
   }
 }
 
@@ -1445,24 +1609,28 @@ export function deletionBackend(settings: FirebaseSettings): DeletionBackend {
   return {
     watch(onUser): void {
       onAuthStateChanged(firebase.auth, (user) => {
-        onUser(user?.email ?? undefined);
+        if (user === null) {
+          onUser(undefined);
+        } else {
+          const { email, name } = accountDetails(user);
+          onUser(email || name);
+        }
       });
     },
-    signIn: () => signInWithGoogle(firebase.auth),
+    signIn: (provider) => signInWith(firebase.auth, provider),
     signOut: () => signOut(firebase.auth),
-    async deleteAccount(): Promise<void> {
+    deleteAccount(): Promise<DeleteResult> {
       const current = firebase.auth.currentUser;
-      if (current === null) {
-        throw new Error("no account is signed in");
-      }
-      await deleteAccountOf(firebase, current);
+      return current === null
+        ? Promise.reject(new Error("no account is signed in"))
+        : deleteAccountOf(firebase, current);
     },
   };
 }
 
 /** Firebase's sign-in and database for the page. */
 export interface Services {
-  /** Google sign-in. */
+  /** Sign-in with Google and Apple. */
   auth: Auth;
   /** The account's documents. */
   db: Firestore;
@@ -1496,6 +1664,14 @@ export function firebaseServices(settings: FirebaseSettings): Services {
   }
   return services;
 }
+
+/** What a report says of an account while nobody is signed in. */
+const NOBODY: AccountDetails = {
+  email: "",
+  name: "",
+  photoUrl: "",
+  providers: [],
+};
 
 /** Start Firebase and follow the signed-in account, reporting status as it changes. */
 export function startFirebase(
@@ -1536,10 +1712,15 @@ export function startFirebase(
   }
 
   function update(): void {
+    const { email, name, photoUrl, providers } =
+      user === null ? NOBODY : accountDetails(user);
     report({
       status: status(),
-      email: user?.email ?? "",
-      photoUrl: user?.photoURL ?? "",
+      signedIn: user !== null,
+      email,
+      name,
+      photoUrl,
+      providers,
       loadingOlder: session?.loadingOlder ?? false,
       retention: session?.retention ?? "forever",
       feedsKnown: session?.feedsKnown ?? false,
@@ -1606,8 +1787,24 @@ export function startFirebase(
   update();
 
   return {
-    signIn(): Promise<SignInResult> {
-      return signInWithGoogle(auth);
+    signIn(provider: AccountProvider): Promise<SignInResult> {
+      return signInWith(auth, provider);
+    },
+    async connect(provider: AccountProvider): Promise<ConnectResult> {
+      if (user === null) {
+        throw new Error("no account is signed in");
+      } else {
+        const result = await connectTo(user, provider);
+        // Firebase says nothing when only the account's sign-ins change
+        update();
+        return result;
+      }
+    },
+    async refresh(): Promise<void> {
+      if (user !== null) {
+        await reload(user);
+        update();
+      }
     },
     async replaceLocal(): Promise<void> {
       if (waiting && !replacing && user !== null) {
@@ -1628,11 +1825,13 @@ export function startFirebase(
         }
       }
     },
-    async deleteAccount(): Promise<void> {
+    async deleteAccount(): Promise<DeleteResult> {
       const current = auth.currentUser;
-      if (current !== null) {
+      if (current === null) {
+        throw new Error("no account is signed in");
+      } else {
         const wasWaiting = waiting;
-        await deleteAccountOf({ auth, db }, current, {
+        return await deleteAccountOf({ auth, db }, current, {
           stopping(): void {
             waiting = false;
             // nothing may be written back while the account is emptied

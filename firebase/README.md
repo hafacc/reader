@@ -1,11 +1,12 @@
 # Firebase setup
 
-The web app syncs through Firebase Auth (Google sign-in) and Firestore. The
+The web app syncs through Firebase Auth (sign-in with Google or Apple) and Firestore. The
 project `hafa-reader` exists, with its settings committed in
 `web/src/lib/config.ts`, the Android app's `SyncConfig.kt` and the iPhone app's
 `SyncConfig.swift`, `reader.hafa.cc` among its authorized domains, and the rules
 and indexes deployed. Still to do:
 
+- Sign in with Apple (its section below).
 - App Check (step 9).
 - Budget alerts (step 10).
 - The Play app signing key's SHA-1 on the Android app (step 6), once the app is
@@ -17,7 +18,7 @@ The steps below are also how to set the project up again.
 1. **Create a project** at <https://console.firebase.google.com>. Analytics is
    not needed.
 2. **Enable Google sign-in:** Authentication, Sign-in method, Google, Enable.
-   Set the support email.
+   Set the support email. Apple is set up in its own section below.
 3. **Authorized domains:** Authentication, Settings, Authorized domains. Add
    `reader.hafa.cc`. `localhost` is there by default; keep it for `bun run dev`.
 4. **Create the Firestore database:** Firestore Database, Create database,
@@ -70,6 +71,62 @@ The steps below are also how to set the project up again.
     the deploy in step 7. Firestore then deletes expired
     documents from the account only; copies on devices stay. Check them at
     https://console.firebase.google.com/project/hafa-reader/firestore/databases/-default-/ttl.
+
+## Sign in with Apple
+
+Needs the Account Holder or Admin role in the Apple developer team (`N5L2AL4B83`,
+the Team ID below). Until steps 1 to 4 are done, "Continue with Apple" fails with
+"Sign-in did not work" and nothing else changes. Do steps 1 to 3 at
+<https://developer.apple.com/account/resources/identifiers/list>.
+
+1. **[Turn on the capability](https://developer.apple.com/help/account/identifiers/enable-app-capabilities/):**
+   Identifiers, the App ID `cc.hafa.reader`, Edit, tick Sign in with Apple,
+   Configure, choose to make it the primary App ID, Save, then Save at the top
+   right. Leave the server-to-server notification address empty.
+   ([Register the App ID](https://developer.apple.com/help/account/identifiers/register-an-app-id/)
+   first if it isn't listed.) Existing provisioning profiles stop being valid;
+   automatic signing makes new ones.
+2. **[Make a Services ID](https://developer.apple.com/help/account/identifiers/register-a-services-id/)**,
+   which the web app and Android sign in as: Identifiers, +, Services IDs,
+   Continue; description `Reader` (people see it when they sign in), identifier
+   `cc.hafa.reader.web`; Continue, Register. Then
+   [set it up](https://developer.apple.com/help/account/capabilities/configure-sign-in-with-apple-for-the-web/):
+   open it, tick Sign in with Apple, Configure, and enter
+   - Primary App ID: `cc.hafa.reader`
+   - Website URLs, domain: `hafa-reader.firebaseapp.com`
+   - Website URLs, return URL:
+     `https://hafa-reader.firebaseapp.com/__/auth/handler`
+
+   then Done, Continue, Save.
+3. **[Make a key](https://developer.apple.com/help/account/keys/create-a-private-key/):**
+   Keys, +, name `Reader Sign in with Apple`, tick Sign in with Apple and
+   [associate it with the primary App ID](https://developer.apple.com/help/account/capabilities/create-a-sign-in-with-apple-private-key/)
+   `cc.hafa.reader`, Continue, Confirm, Download, Done. The `.p8`
+   file downloads only once: keep it in a password manager, never in this
+   repository. Note the Key ID beside it.
+4. **[Turn on the provider](https://firebase.google.com/docs/auth/web/apple#enable-apple-as-a-sign-in-provider):**
+   [Firebase console, Authentication, Sign-in method](https://console.firebase.google.com/project/hafa-reader/authentication/providers),
+   enable Apple, and enter
+   - Services ID: `cc.hafa.reader.web`
+   - under "OAuth code flow configuration", Apple Team ID: `N5L2AL4B83`
+   - Key ID: the one from step 3
+   - Private key: everything in the `.p8` file
+
+   The last three are also what deleting an account needs to revoke Reader's
+   access at Apple.
+5. **Android:** the SHA-1 keys of step 6 above are needed for Apple too.
+
+Apple's private email relay
+([its setup](https://developer.apple.com/help/account/capabilities/configure-private-email-relay-service/))
+is only for sending mail to hidden addresses. Reader sends none, so skip it; if
+Firebase ever sends mail, register `noreply@hafa-reader.firebaseapp.com` there.
+
+Firebase must keep its default of
+[one account per email address](https://console.firebase.google.com/project/hafa-reader/authentication/settings)
+(User account linking): the messages about an email already in use rely on it.
+
+The rules need nothing for Apple: they check only the uid, which is the same
+whichever sign-in opens the account.
 
 ## Deploying from GitHub
 
@@ -153,8 +210,9 @@ login`) and with `gh` signed in:
 - `bodies/{hash}`: `{ text }`, shared by everyone, created once; `expireAt`
   too when uploaded under a finite retention.
 
-Delete account, in the web app's sync section, removes everything under
-`users/{uid}` (subscriptions, entries, settings) and the Firebase Auth user;
+Delete account, in each app's account screen and at `/delete`, removes everything
+under `users/{uid}` (subscriptions, entries, settings), Reader's access at Apple
+when Apple is connected, and the Firebase Auth user;
 `bodies` stay, since they are shared and hold nothing about who stored them.
 
 Every document under `users` also has `syncedAt`, the server time of its last

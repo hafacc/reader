@@ -97,14 +97,14 @@ fun Sidebar(snapshot: Snapshot, viewModel: ReaderViewModel, onPicked: () -> Unit
             count = 0,
             selected = false,
             icon = { tint ->
-                if (sync.report.email.isNotEmpty()) {
-                    AccountAvatar(sync.report.email, sync.report.photoUrl, sync.report.status)
+                if (sync.report.signedIn) {
+                    AccountAvatar(sync.report)
                 } else {
                     SyncStatusIcon(sync.report.status, tint, 24.dp)
                 }
             },
             onClick = {
-                viewModel.syncClicked()
+                viewModel.showAccount()
                 onPicked()
             },
         )

@@ -15,6 +15,7 @@ import cc.hafa.reader.core.sync.SyncEngine
 import cc.hafa.reader.data.ReaderDatabase
 import cc.hafa.reader.data.RoomReaderStore
 import cc.hafa.reader.data.SharedReaderPreferences
+import cc.hafa.reader.sync.APPLE_PAGE_KEY
 import cc.hafa.reader.sync.AndroidSyncBackend
 import cc.hafa.reader.sync.FirebaseAccountAuth
 import cc.hafa.reader.sync.SharedSyncPreferences
@@ -26,6 +27,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +61,9 @@ class ReaderApplication : Application() {
 
     // Set once a screen shows, so sync listens to the account; a process started only to check feeds just uploads.
     private val onScreen = AtomicBoolean(false)
+
+    // Done once the reader's own screen shows, by when Firebase's, if Android ended the app behind Apple's page, has closed.
+    private val readerShown = CompletableDeferred<Unit>()
 
     // Activities started and not stopped; touched only on the main thread.
     private var startedActivities = 0
@@ -98,6 +103,13 @@ class ReaderApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // here, since Firebase's screen for Apple needs it as soon as it opens, also in a process started just for that
+        val firebase = try {
+            FirebaseApp.initializeApp(this, SyncConfig.firebaseOptions())
+        } catch (failure: Exception) {
+            Log.w("Reader", "Firebase could not start", failure)
+            null
+        }
         RefreshAlarm.restore(this)
         RefreshWorker.cancelOld(this)
         scope.launch { BackgroundRuns.log(this@ReaderApplication) }
@@ -109,14 +121,19 @@ class ReaderApplication : Application() {
                 // Sync compares against what the device holds, so it starts once that is loaded;
                 // the model keeps changes made until then.
                 model.load()
-                val firebase = FirebaseApp.initializeApp(this@ReaderApplication, SyncConfig.firebaseOptions())
+                checkNotNull(firebase) { "Firebase could not start" }
+                val syncPreferences = SharedSyncPreferences(this@ReaderApplication)
+                // FirebaseAuth reads how Apple's page ended once, when created, and Firebase's screen writes it just before closing
+                if (syncPreferences.get(APPLE_PAGE_KEY) != null) {
+                    readerShown.await()
+                }
                 val engine = SyncEngine(
-                    auth = FirebaseAccountAuth(FirebaseAuth.getInstance(firebase), this@ReaderApplication, SyncConfig.WEB_CLIENT_ID) {
+                    auth = FirebaseAccountAuth(FirebaseAuth.getInstance(firebase), this@ReaderApplication, SyncConfig.WEB_CLIENT_ID, syncPreferences) {
                         shownActivity.get()
                     },
                     backend = AndroidSyncBackend(this@ReaderApplication, FirebaseFirestore.getInstance(firebase)),
                     host = model.syncHost,
-                    preferences = SharedSyncPreferences(this@ReaderApplication),
+                    preferences = syncPreferences,
                     scope = scope,
                     inBackground = true,
                 )
@@ -158,6 +175,9 @@ class ReaderApplication : Application() {
     private inner class ShownActivityTracker : ActivityLifecycleCallbacks {
         override fun onActivityResumed(activity: Activity) {
             shownActivity = WeakReference(activity)
+            if (activity is MainActivity) {
+                readerShown.complete(Unit)
+            }
         }
 
         override fun onActivityPaused(activity: Activity) = Unit

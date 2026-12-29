@@ -1,4 +1,4 @@
-<p class="updated">Last updated December 2, 2026</p>
+<p class="updated">Last updated December 29, 2026</p>
 
 <p>
   Reader shows new articles from the feeds you add. It has no server of its own.
@@ -29,11 +29,13 @@
     on your own device or local network this way.
   </li>
   <li>
-    If you sign in with Google, on the web or in the Android or iPhone app: the
-    email address, name and picture of your Google account, which Google shares
-    at sign-in. Reader shows the email address and the picture, to say which
-    account is signed in; the picture is loaded from Google, which sees the
-    request as it would any visit.
+    If you sign in, on the web or in the Android or iPhone app: what the
+    sign-in you choose shares. Google shares the email address, name and picture
+    of your Google account. Apple shares your name and email address, and lets
+    you change the name and hide the address, in which case Reader gets a random
+    address Apple makes for it; Apple shares no picture. Reader shows the email
+    address or name and the picture, to say which account is signed in; the
+    picture is loaded from Google, which sees the request as it would any visit.
   </li>
 </ul>
 
@@ -48,7 +50,10 @@
     storage, together with when to check each feed next.
   </li>
   <li>
-    Signing in is optional and only turns on sync. When you are signed in, the
+    Signing in is optional and only turns on sync. Google Firebase keeps the
+    email address, name and picture address your sign-in shared, and which
+    sign-ins, Google, Apple or both, open your account. When you are signed in,
+    the
     same data is also stored in Google Firebase under your account, so it
     follows you between devices: your feeds and groups, each article's details
     (title, link, the link to the story's source when the feed gives one,
@@ -75,8 +80,9 @@
     and sync all travel over https.
   </li>
   <li>
-    Your Google sign-in is handled by Google and Firebase. What Reader stores in
-    Firebase is protected by your Google account.
+    Signing in is handled by Google or Apple, and by Firebase; Reader never sees
+    your password. What Reader stores in Firebase is protected by the Google
+    account or Apple Account you sign in with, or by both if you connect both.
   </li>
 </ul>
 
@@ -88,14 +94,21 @@
   </li>
 </ul>
 
-<h2>Google</h2>
+<h2>Google and Apple</h2>
 <ul>
   <li>
-    Sign-in and sync use Google Firebase, and Google's privacy policy applies:
+    Sync, and signing in with either, use Google Firebase, and Google's privacy
+    policy applies:
     <a href="https://policies.google.com/privacy"
       >https://policies.google.com/privacy</a
     >. Reader's own terms are at
     <a href="https://reader.hafa.cc/terms">https://reader.hafa.cc/terms</a>.
+  </li>
+  <li>
+    If you sign in with Apple, Apple's privacy policy applies to that sign-in:
+    <a href="https://www.apple.com/legal/privacy/"
+      >https://www.apple.com/legal/privacy/</a
+    >.
   </li>
   <li>
     Reader's use of information received from Google APIs follows the Google API
@@ -118,15 +131,19 @@
     the Android or iPhone app and press Delete account twice, or use the
     <a href="/delete">delete account page</a>
     in any browser. It removes your feeds, articles, read and starred marks and
-    settings from your account, and your Google sign-in from Reader, then signs
-    you out. What is on your device stays until you remove it as above. Shared
+    settings from your account, and your sign-in from Reader, then signs you
+    out. If you signed in with Apple, it also asks Apple to end Reader's access
+    to your Apple Account; if Apple can't be reached, your account is deleted all
+    the same and Reader tells you how to end it yourself. What is on your device stays until you remove it as above. Shared
     article text holds nothing about you and stays.
   </li>
   <li>
     You can remove Reader's access to your Google account at any time at
     <a href="https://myaccount.google.com/permissions"
       >https://myaccount.google.com/permissions</a
-    >.
+    >, and to your Apple Account at
+    <a href="https://account.apple.com">https://account.apple.com</a>, under Sign
+    in with Apple.
   </li>
 </ul>
 

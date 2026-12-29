@@ -376,7 +376,7 @@ describe("loading", () => {
 
   test("the account holds the person while it arrives, but not offline or failing", () => {
     const reader = started([]);
-    reader.sync.email = "reader@example.com";
+    reader.sync.hasAccount = true;
     reader.sync.status = "syncing";
     expect(reader.loadingBusy).toBe(true);
     reader.sync.status = "offline";
@@ -394,7 +394,7 @@ describe("loading", () => {
   test("the account holds the person without the extension too", () => {
     const reader = makeReader([]);
     reader.checked = true;
-    reader.sync.email = "reader@example.com";
+    reader.sync.hasAccount = true;
     reader.sync.status = "synced";
     expect(reader.loadingBusy).toBe(true);
     reader.sync.caughtUp = true;
@@ -852,7 +852,7 @@ describe("reading ahead", () => {
       article("c", { published: 1, bodyHash: "hc" }),
     ]);
     const fetched: string[] = [];
-    reader.sync.email = signedIn ? "me@example.com" : "";
+    reader.sync.hasAccount = signedIn;
     reader.sync.fetchBody = async (hash: string): Promise<string> => {
       fetched.push(hash);
       await new Promise((resolve) => {
