@@ -11,6 +11,7 @@ import cc.hafa.reader.core.sync.SyncSink
 import cc.hafa.reader.core.sync.SyncStatus
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -732,22 +733,87 @@ class ReaderModelTest {
     }
 
     @Test
-    fun `read articles kept in the list go as soon as a refresh starts`() = runTest {
+    fun `a refresh keeps every row, read ones too, and swaps them for what arrived in one step`() = runTest {
         val model = model()
-        model.addWithItems("https://a.example/feed", "one", "two")
+        model.addWithItems("https://a.example/feed", "one", "two", "three")
+        val feed = model.state.value.feeds.single().id
+        model.select(Selection.All)
+        model.settle()
+        val before = model.titles()
         model.markAllRead()
-        model.toggleTopic(listOf(feedId("https://a.example/feed")), "x", fromArticle = true)
-        assertEquals(2, model.titles().size)
+        model.toggleReadFor(model.state.value.entries.first { entry -> entry.title == "three" }.id)
+        model.toggleTopic(listOf(feed), "x", fromArticle = true)
+        val shown = mutableListOf<List<String>>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            model.state.collect { state -> shown.add(model.viewOf(state).visible.map { entry -> entry.title }) }
+        }
         val gate = CompletableDeferred<Unit>()
         fetcher.gate = gate
-        fetcher.answers["https://a.example/feed"] = FetchOutcome(status = 304)
+        fetcher.answers["https://a.example/feed"] = FetchOutcome(status = 200, text = rss("A", "one", "two", "three", "four"))
         val refreshing = launch { model.refresh() }
         runCurrent()
         assertTrue(model.state.value.refreshing)
-        assertEquals(emptyList(), model.titles())
-        assertTrue(model.state.value.heldTopics.isEmpty())
+        assertEquals(before, model.titles())
+        model.toggleReadFor(model.state.value.entries.first { entry -> entry.title == "three" }.id)
+        model.toggleTopic(listOf(feed), "y", fromArticle = true)
+        model.toggleTopic(listOf(feed), "z", fromArticle = false)
+        assertEquals(before, model.titles())
         gate.complete(Unit)
         refreshing.join()
+        assertEquals(listOf("four"), model.titles())
+        assertTrue(model.state.value.heldTopics.isEmpty())
+        assertEquals(listOf(before, listOf("four")), shown.fold(emptyList<List<String>>()) { steps, titles -> if (steps.lastOrNull() == titles) steps else steps + listOf(titles) })
+    }
+
+    @Test
+    fun `the list stays until the last of two refreshes ends`() = runTest {
+        val model = model()
+        model.addWithItems("https://a.example/feed", "one")
+        model.addWithItems("https://b.example/feed", "two")
+        model.select(Selection.All)
+        model.settle()
+        val before = model.titles()
+        model.markAllRead()
+        fetcher.answers["https://a.example/feed"] = FetchOutcome(status = 304)
+        fetcher.answers["https://b.example/feed"] = FetchOutcome(status = 200, text = rss("B", "two", "three"))
+        val gate = CompletableDeferred<Unit>()
+        fetcher.gate = gate
+        val first = launch { model.refresh(listOf(feedId("https://a.example/feed"))) }
+        runCurrent()
+        val lastGate = CompletableDeferred<Unit>()
+        fetcher.gate = lastGate
+        val last = launch { model.refresh(listOf(feedId("https://b.example/feed"))) }
+        runCurrent()
+        gate.complete(Unit)
+        first.join()
+        assertEquals(1, model.state.value.refreshCount)
+        assertEquals(before, model.titles())
+        lastGate.complete(Unit)
+        last.join()
+        assertEquals(listOf("three"), model.titles())
+    }
+
+    @Test
+    fun `an open article already read closes as a refresh starts, and its row stays`() = runTest {
+        val model = model()
+        model.addWithItems("https://a.example/feed", "one")
+        model.select(Selection.All)
+        model.settle()
+        val id = model.state.value.entries.single().id
+        model.open(id)
+        model.toggleReadFor(id)
+        model.toggleReadFor(id)
+        assertTrue(model.state.value.entries.single().read)
+        fetcher.answers["https://a.example/feed"] = FetchOutcome(status = 304)
+        val gate = CompletableDeferred<Unit>()
+        fetcher.gate = gate
+        val refreshing = launch { model.refresh() }
+        runCurrent()
+        assertEquals("", model.state.value.currentId)
+        assertEquals(listOf("one"), model.titles())
+        gate.complete(Unit)
+        refreshing.join()
+        assertEquals(emptyList(), model.titles())
     }
 
     @Test

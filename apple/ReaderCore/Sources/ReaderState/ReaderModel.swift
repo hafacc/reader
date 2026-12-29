@@ -317,7 +317,8 @@ public final class ReaderModel {
   // The last check batch being saved; each waits for the one before, so batches apply in order.
   @ObservationIgnored private var applying: Task<Void, Never>?
   @ObservationIgnored private var lastView: (state: ReaderState, view: ReaderView)?
-  @ObservationIgnored private var deriving = false
+  // Works out the snapshot; nil once it has caught up.
+  @ObservationIgnored private var derivation: Task<Void, Never>?
   // Loads the open article's body, then its neighbors'; replaced on each open and close.
   @ObservationIgnored private var openTask: Task<Void, Never>?
   /// Bodies being downloaded from the account, by entry id.
@@ -551,9 +552,8 @@ public final class ReaderModel {
   /// Work out the snapshot again off the main actor, unless that is under way; it repeats until
   /// it catches up with the state.
   private func scheduleSnapshot() {
-    if !deriving {
-      deriving = true
-      Task { @MainActor in
+    if derivation == nil {
+      derivation = Task { @MainActor in
         while true {
           let target = state
           let derived: ReaderView
@@ -571,9 +571,14 @@ public final class ReaderModel {
             snapshot = Snapshot(state: target, view: derived)
           }
         }
-        deriving = false
+        derivation = nil
       }
     }
+  }
+
+  /// Wait until ``snapshot`` has caught up with ``state``.
+  public func awaitSnapshot() async {
+    await derivation?.value
   }
 
   /// Show a feed, a group or one of the main lists, and remember the choice.
@@ -1099,30 +1104,23 @@ public final class ReaderModel {
 
   /// Check feeds now whatever their schedule says. With no ids, every feed.
   ///
-  /// Requests are still conditional, so unchanged feeds cost little. Read articles kept in the
-  /// list go at once; then the list holds still (see ``ReaderState/frozenList``) until the last
-  /// refresh under way ends, when the lists take in everything that arrived and drop read
-  /// articles, the sidebar order is worked out again and the list goes back to its top. What the
-  /// checks it did not wait for bring after that, even into an empty list, waits for the list to
-  /// be next settled. Throws only when the stored data cannot be read.
+  /// Requests are still conditional, so unchanged feeds cost little. The list keeps the rows it
+  /// shows, read ones included (see ``ReaderState/frozenList``), until the last refresh under way
+  /// ends, when in one change the lists take in everything that arrived and drop read articles and
+  /// held topics, the sidebar order is worked out again and the list goes back to its top. What
+  /// the checks it did not wait for bring after that, even into an empty list, waits for the list
+  /// to be next settled. Throws only when the stored data cannot be read.
   public func refresh(_ feedIds: [String] = []) async throws {
     try await load()
-    // Read articles kept in the list and held topics go as the refresh starts, so the list clears
-    // at once.
+    // Held before the article below closes, so its row stays too.
+    let shown = FrozenList(key: viewKey(state.selection), ids: view().visible.map(\.id))
     update { current in
       current.refreshCount += 1
-      current.pinned = []
-      current.heldTopics = [:]
+      current.frozenList = current.frozenList ?? shown
     }
     let open = state
     if open.unreadOnly && open.selection != .starred && entryById(open.currentId)?.read == true {
       close()
-    }
-    let frozen = FrozenList(key: viewKey(state.selection), ids: view().visible.map(\.id))
-    update { current in
-      if current.frozenList == nil {
-        current.frozenList = frozen
-      }
     }
     startHttpUpgrades()
     let started = clock()
@@ -1140,6 +1138,7 @@ public final class ReaderModel {
         current.refreshCount = 0
         // the list goes back to its top, so read articles go with what it held
         current.pinned = []
+        current.heldTopics = [:]
         current.frozenList = nil
         current.refreshesEnded = current.refreshesEnded + 1
       }

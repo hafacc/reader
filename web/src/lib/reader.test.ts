@@ -688,18 +688,51 @@ describe("reading", () => {
     expect(reader.visible).toEqual([]);
   });
 
-  test("a refresh drops read articles kept in the list as soon as it starts", async () => {
+  test("a refresh keeps every row, read ones too, until what arrived takes their place", async () => {
     const reader = makeReader([
-      article("a", { published: 3 }),
-      article("b", { published: 2 }),
+      article("a", { feedId: "tech", published: 3 }),
+      article("b", { feedId: "tech", published: 2 }),
     ]);
+    function ids(): string[] {
+      return reader.visible.map((entry) => entry.id);
+    }
+    const finishers: (() => void)[] = [];
+    reader.extension.version = "test";
+    reader.extension.send = (
+      request,
+    ): Promise<ExtensionResponse | undefined> =>
+      request.type === "refresh"
+        ? new Promise((resolve) => {
+            finishers.push((): void => resolve({ type: "refreshed" }));
+          })
+        : Promise.resolve(undefined);
+    reader.settle();
     await reader.open("a");
     await reader.open("b");
-    expect(reader.visible.map((entry) => entry.id)).toEqual(["a", "b"]);
-    reader.extension.version = "test";
-    const refreshing = reader.refresh();
-    expect(reader.visible.map((entry) => entry.id)).toEqual(["b"]);
-    await refreshing;
+    await reader.toggleReadFor("b");
+    await reader.toggleReadFor("b");
+    await reader.toggleTopic(["tech"], "x", true);
+    const first = reader.refresh();
+    expect(ids()).toEqual(["a", "b"]);
+    await Promise.resolve();
+    // read by hand while open, so it closes; its row stays
+    expect(reader.currentId).toBe("");
+    expect(ids()).toEqual(["a", "b"]);
+    await reader.toggleTopic(["tech"], "y", true);
+    const last = reader.refresh();
+    await reader["applyRemote"]({
+      ...emptyChange(),
+      entries: [article("c", { feedId: "tech", published: 4 })],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    finishers[0]?.();
+    await first;
+    expect(reader.refreshing).toBe(true);
+    expect(ids()).toEqual(["a", "b"]);
+    finishers[1]?.();
+    await last;
+    expect(ids()).toEqual(["c"]);
+    expect(reader.heldTopics).toEqual({});
   });
 
   test("an article's neighbors are ready before they are opened, and one shows at once", async () => {

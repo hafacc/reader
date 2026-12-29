@@ -789,23 +789,90 @@ struct ReaderModelTests {
     #expect(!model.state.loaded)
   }
 
-  @Test("read articles kept in the list go as soon as a refresh starts")
-  func keptReadGoOnRefresh() async throws {
+  @Test("a refresh keeps every row, read ones too, until what arrived takes their place")
+  func refreshKeepsReadRows() async throws {
     let model = model()
-    try await add(model, "https://a.example/feed", "one", "two")
+    try await add(model, "https://a.example/feed", "one", "two", "three")
+    let feed = try #require(model.state.feeds.first).id
+    model.select(.all)
+    model.settle()
+    let before = titles(model)
     model.markAllRead()
-    model.toggleTopic([feedId("https://a.example/feed")], "x", fromArticle: true)
-    #expect(titles(model).count == 2)
+    let third = try #require(model.state.entries.first { entry in entry.title == "three" }).id
+    model.toggleReadFor(third)
+    model.toggleTopic([feed], "x", fromArticle: true)
     let gate = Completion()
     fetcher.gate = gate
-    fetcher.answers["https://a.example/feed"] = FetchOutcome(status: 304)
+    fetcher.answers["https://a.example/feed"] = FetchOutcome(
+      status: 200, text: rss("A", items: ["one", "two", "three", "four"]))
     let refreshing = Task { try await model.refresh() }
     await runCurrent()
     #expect(model.state.refreshing)
-    #expect(titles(model).isEmpty)
-    #expect(model.state.heldTopics.isEmpty)
+    #expect(titles(model) == before)
+    #expect(model.snapshot?.view.visible.map(\.title) == before)
+    model.toggleReadFor(third)
+    model.toggleTopic([feed], "y", fromArticle: true)
+    model.toggleTopic([feed], "z", fromArticle: false)
+    #expect(titles(model) == before)
     gate.complete()
     try await refreshing.value
+    #expect(titles(model) == ["four"])
+    #expect(model.state.heldTopics.isEmpty)
+    await model.awaitSnapshot()
+    #expect(model.snapshot?.state.refreshing == false)
+    #expect(model.snapshot?.view.visible.map(\.title) == ["four"])
+  }
+
+  @Test("the list stays until the last of two refreshes ends")
+  func overlappingRefreshes() async throws {
+    let model = model()
+    try await add(model, "https://a.example/feed", "one")
+    try await add(model, "https://b.example/feed", "two")
+    model.select(.all)
+    model.settle()
+    let before = titles(model)
+    model.markAllRead()
+    fetcher.answers["https://a.example/feed"] = FetchOutcome(status: 304)
+    fetcher.answers["https://b.example/feed"] = FetchOutcome(
+      status: 200, text: rss("B", items: ["two", "three"]))
+    let gate = Completion()
+    fetcher.gate = gate
+    let first = Task { try await model.refresh([feedId("https://a.example/feed")]) }
+    await runCurrent()
+    let lastGate = Completion()
+    fetcher.gate = lastGate
+    let last = Task { try await model.refresh([feedId("https://b.example/feed")]) }
+    await runCurrent()
+    gate.complete()
+    try await first.value
+    #expect(model.state.refreshCount == 1)
+    #expect(titles(model) == before)
+    lastGate.complete()
+    try await last.value
+    #expect(titles(model) == ["three"])
+  }
+
+  @Test("an open article already read closes as a refresh starts, and its row stays")
+  func openReadArticleOnRefresh() async throws {
+    let model = model()
+    try await add(model, "https://a.example/feed", "one")
+    model.select(.all)
+    model.settle()
+    let id = try #require(model.state.entries.first).id
+    model.open(id)
+    model.toggleReadFor(id)
+    model.toggleReadFor(id)
+    #expect(entry(model, id)?.read == true)
+    fetcher.answers["https://a.example/feed"] = FetchOutcome(status: 304)
+    let gate = Completion()
+    fetcher.gate = gate
+    let refreshing = Task { try await model.refresh() }
+    await runCurrent()
+    #expect(model.state.currentId.isEmpty)
+    #expect(titles(model) == ["one"])
+    gate.complete()
+    try await refreshing.value
+    #expect(titles(model).isEmpty)
   }
 
   @Test("a renamed group keeps its sidebar place until the next refresh")
