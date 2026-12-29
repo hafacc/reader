@@ -156,11 +156,68 @@ export class Database {
     await finish(transaction);
   }
 
-  /** Save a feed. */
+  /** Save a feed, unless the one stored was changed later. */
   async putFeed(feed: Feed): Promise<void> {
     const transaction = this.db.transaction("feeds", "readwrite");
-    transaction.objectStore("feeds").put(feed);
-    await finish(transaction);
+    const done = finish(transaction);
+    const store = transaction.objectStore("feeds");
+    const request: IDBRequest<Feed | undefined> = store.get(feed.id);
+    request.onsuccess = (): void => {
+      if ((request.result?.updatedAt ?? 0) <= feed.updatedAt) {
+        store.put(feed);
+      }
+    };
+    await done;
+  }
+
+  /**
+   * Change fields of stored feeds, leaving the rest as another tab may have
+   * set it; a feed no longer stored stays gone.
+   */
+  async patchFeeds(
+    patches: readonly { id: string; fields: Partial<Feed> }[],
+  ): Promise<void> {
+    const transaction = this.db.transaction("feeds", "readwrite");
+    const done = finish(transaction);
+    const store = transaction.objectStore("feeds");
+    for (const { id, fields } of patches) {
+      const request: IDBRequest<Feed | undefined> = store.get(id);
+      request.onsuccess = (): void => {
+        if (request.result !== undefined) {
+          store.put({ ...request.result, ...fields });
+        }
+      };
+    }
+    await done;
+  }
+
+  /** Read every feed. */
+  loadFeeds(): Promise<Feed[]> {
+    const transaction = this.db.transaction("feeds", "readonly");
+    return settle<Feed[]>(transaction.objectStore("feeds").getAll());
+  }
+
+  /** Read the entries of some feeds. */
+  async entriesOf(feedIds: readonly string[]): Promise<Entry[]> {
+    const index = this.db
+      .transaction("entries", "readonly")
+      .objectStore("entries")
+      .index("feedId");
+    const found = await Promise.all(
+      feedIds.map((id) => settle<Entry[]>(index.getAll(id))),
+    );
+    return found.flat();
+  }
+
+  /** Read the entries with these ids; ones not stored are left out. */
+  async entriesWith(ids: readonly string[]): Promise<Entry[]> {
+    const store = this.db
+      .transaction("entries", "readonly")
+      .objectStore("entries");
+    const found = await Promise.all(
+      ids.map((id) => settle<Entry | undefined>(store.get(id))),
+    );
+    return found.filter((entry) => entry !== undefined);
   }
 
   /** Remove a feed with all of its entries and bodies. */
@@ -180,28 +237,89 @@ export class Database {
     await finish(transaction);
   }
 
-  /** Save new entries together with their bodies. */
+  /**
+   * Save new entries together with their bodies, all but those already stored,
+   * which another tab may have marked since, and those of a feed no longer
+   * stored. Returns the stored ones, and the ids of those left out.
+   */
   async putEntries(
     entries: Entry[],
     bodies: ReadonlyMap<string, string>,
-  ): Promise<void> {
-    const transaction = this.db.transaction(["entries", "bodies"], "readwrite");
+  ): Promise<{ stored: Entry[]; dropped: Set<string> }> {
+    const transaction = this.db.transaction(
+      ["feeds", "entries", "bodies"],
+      "readwrite",
+    );
+    const done = finish(transaction);
+    const store = transaction.objectStore("entries");
+    const feedIds = new Set(
+      await settle(transaction.objectStore("feeds").getAllKeys()),
+    );
+    const stored: Entry[] = [];
+    const dropped = new Set<string>();
     for (const entry of entries) {
-      transaction.objectStore("entries").put(entry);
-      transaction
-        .objectStore("bodies")
-        .put(bodies.get(entry.id) ?? "", entry.id);
+      if (feedIds.has(entry.feedId)) {
+        const request: IDBRequest<Entry | undefined> = store.get(entry.id);
+        request.onsuccess = (): void => {
+          if (request.result === undefined) {
+            store.put(entry);
+            transaction
+              .objectStore("bodies")
+              .put(bodies.get(entry.id) ?? "", entry.id);
+          } else {
+            stored.push(request.result);
+          }
+        };
+      } else {
+        dropped.add(entry.id);
+      }
     }
-    await finish(transaction);
+    await done;
+    return { stored, dropped };
   }
 
-  /** Save changed entries, leaving their bodies alone. */
+  /** Save changed entries, leaving their bodies alone, and any stored one changed later as it is. */
   async updateEntries(entries: Entry[]): Promise<void> {
     const transaction = this.db.transaction("entries", "readwrite");
+    const done = finish(transaction);
+    const store = transaction.objectStore("entries");
     for (const entry of entries) {
-      transaction.objectStore("entries").put(entry);
+      const request: IDBRequest<Entry | undefined> = store.get(entry.id);
+      request.onsuccess = (): void => {
+        if ((request.result?.updatedAt ?? 0) <= entry.updatedAt) {
+          store.put(entry);
+        }
+      };
     }
-    await finish(transaction);
+    await done;
+  }
+
+  /**
+   * Set only the marks given of stored entries, so one another tab set stays;
+   * the entries as stored now. One no longer stored stays gone.
+   */
+  async markEntries(
+    marks: ReadonlyMap<
+      string,
+      Partial<Pick<Entry, "read" | "starred">> & { updatedAt: number }
+    >,
+  ): Promise<Entry[]> {
+    const transaction = this.db.transaction("entries", "readwrite");
+    const done = finish(transaction);
+    const store = transaction.objectStore("entries");
+    const marked: Entry[] = [];
+    for (const [id, change] of marks) {
+      const request: IDBRequest<Entry | undefined> = store.get(id);
+      request.onsuccess = (): void => {
+        if (request.result !== undefined) {
+          const entry = { ...request.result, ...change };
+          marked.push(entry);
+          store.put(entry);
+        }
+      };
+    }
+    await done;
+    return marked;
   }
 
   /** Read an article body, or an empty string if there is none. */

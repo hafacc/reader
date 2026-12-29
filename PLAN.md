@@ -316,6 +316,15 @@ from a device.
    so do subscriptions and settings. Changes from the account are stored with
    their own `updatedAt` and never sent back. Writes are batched (at most 500)
    and queued by Firestore's offline cache while offline.
+7. Several web tabs can be open at once, and share one database and one
+   extension. IndexedDB is the truth: a tab changes only the fields it means to,
+   by reading and writing the stored row in one transaction, so neither undoes
+   the other's marks or names. Handing the extension the list of feeds and
+   taking in what it found happen under a Web Lock, one tab at a time, and each
+   reads the stored feeds first, so a feed added in one tab stays checked and
+   its articles are stored before they are acknowledged. A `BroadcastChannel`
+   tells the other tabs what to read again; it only keeps what they show in
+   step, so a tab that is closed or frozen loses nothing.
 
 Background updates: each client has one timer for all its feeds, aimed at the
 next feed to fall due. A run checks every due feed and takes along those due

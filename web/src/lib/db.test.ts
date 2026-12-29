@@ -33,6 +33,7 @@ describe("Database", () => {
     const db = await Database.open();
     expect(await db.loadAll()).toEqual({ feeds: [], entries: [] });
     expect(localStorage.getItem(stateKey("account"))).toBeNull();
+    await db.putFeed(sampleFeed());
     await db.putEntries([sampleEntry()], new Map([["entry-1", "body"]]));
     await db.putTombstones(new Map([["feed:a", 1]]));
     expect((await db.loadAll()).entries).toEqual([sampleEntry()]);
@@ -93,6 +94,7 @@ describe("Database", () => {
     const kept = sampleEntry({ id: "kept", feedId: "other" });
     const gone = sampleEntry({ id: "gone" });
     await db.putFeed(sampleFeed());
+    await db.putFeed(sampleFeed({ id: "other" }));
     await db.putEntries(
       [kept, gone],
       new Map([
@@ -103,7 +105,7 @@ describe("Database", () => {
     expect(await db.getBody("gone")).toBe("<p>gone</p>");
     await db.deleteFeed("feed-1");
     const { feeds, entries } = await db.loadAll();
-    expect(feeds).toEqual([]);
+    expect(feeds.map((feed) => feed.id)).toEqual(["other"]);
     expect(entries.map((entry) => entry.id)).toEqual(["kept"]);
     expect(await db.getBody("gone")).toBe("");
     expect(await db.getBody("kept")).toBe("<p>kept</p>");

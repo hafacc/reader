@@ -50,6 +50,25 @@ export function stateAfterStop(state: SyncState): SyncState | undefined {
     : { ...freshState(), account: state.account, restamp: state.restamp };
 }
 
+/**
+ * The entries still to upload to save: those saved now, which another tab may
+ * have changed, with what this tab added and removed since it last saved.
+ */
+export function pendingToSave(
+  saved: readonly string[],
+  before: readonly string[],
+  now: readonly string[],
+): string[] {
+  const kept = new Set(now);
+  const removed = new Set(before.filter((id) => !kept.has(id)));
+  return [
+    ...new Set([
+      ...saved.filter((id) => !removed.has(id)),
+      ...new Set(now).difference(new Set(before)),
+    ]),
+  ];
+}
+
 /** Browser storage key of an account's sync state. */
 export function stateKey(uid: string): string {
   return `h-reader:sync:${uid}`;

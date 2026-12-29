@@ -1393,7 +1393,7 @@ describe("talking to the extension", () => {
       queued.push(change);
     };
     Reflect.set(reader, "db", {
-      updateEntries: () => Promise.reject(new Error("full")),
+      markEntries: () => Promise.reject(new Error("full")),
     });
     await expect(reader.toggleStarFor("a")).rejects.toThrow("full");
     expect(queued.map((change) => change.entries?.[0]?.starred)).toEqual([
