@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.util.LruCache
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -286,20 +287,23 @@ private fun FilterSheet(filters: ArticleFilters, settings: Map<String, ViewSetti
                 Text(stringResource(R.string.filters), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                FilterRows(
-                    sections = filters.sections.map { section ->
-                        FilterChipItem(section.place, section.label, null, sectionState(settings, ids, section.place)) {
-                            model.toggleSection(ids, section.place, fromArticle = true)
-                        }
-                    },
-                    topics = filters.topics.map { row ->
-                        row.map { topic ->
-                            FilterChipItem(topic.trim().lowercase(), topic, null, topicState(settings, ids, topic)) {
-                                model.toggleTopic(ids, topic, fromArticle = true)
+                // The sheet reports a row's sideways fling as its own, so the row would stretch by it once it stops.
+                CompositionLocalProvider(LocalOverscrollFactory provides null) {
+                    FilterRows(
+                        sections = filters.sections.map { section ->
+                            FilterChipItem(section.place, section.label, null, sectionState(settings, ids, section.place)) {
+                                model.toggleSection(ids, section.place, fromArticle = true)
                             }
-                        }
-                    },
-                )
+                        },
+                        topics = filters.topics.map { row ->
+                            row.map { topic ->
+                                FilterChipItem(topic.trim().lowercase(), topic, null, topicState(settings, ids, topic)) {
+                                    model.toggleTopic(ids, topic, fromArticle = true)
+                                }
+                            }
+                        },
+                    )
+                }
             }
         }
     }
