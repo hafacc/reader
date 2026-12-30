@@ -101,10 +101,25 @@
     <string name="error_unreadable">The site answered, but not with a readable feed.</string>
     <!-- Sign-in and sync, from the web app. -->
     <string name="sync_heading">Sync</string>
-    <string name="sync_explain">Optional. Sign in with Google to keep your feeds and what you have read the same on every device.</string>
+    <string name="sync_explain">Optional. Sign in to keep your feeds and what you have read the same on every device. Use the same sign-in on each one.</string>
     <string name="sync_sign_in">Sign in</string>
+    <string name="sync_continue_google">Continue with Google</string>
+    <string name="sync_continue_apple">Continue with Apple</string>
     <string name="sync_sign_out">Sign out</string>
     <string name="sync_signed_in_as">Signed in as</string>
+    <string name="sync_signed_in_apple">Signed in with Apple</string>
+    <string name="sync_sign_ins">Ways to sign in</string>
+    <string name="sync_google">Google</string>
+    <string name="sync_apple">Apple</string>
+    <string name="sync_connected">Connected</string>
+    <string name="sync_connect_google">Connect Google too, and either one opens this account.</string>
+    <string name="sync_connect_apple">Connect Apple too, and either one opens this account.</string>
+    <string name="sync_connect_failed">Could not connect it. Try again.</string>
+    <string name="sync_google_in_use">That Google account already has its own Reader account, so nothing changed. To use it, sign out and sign in with Google. To connect it here instead, first sign in with it at</string>
+    <string name="sync_apple_in_use">That Apple Account already has its own Reader account, so nothing changed. To use it, sign out and sign in with Apple. To connect it here instead, first sign in with it at</string>
+    <string name="sync_email_taken">The email address of that sign-in already belongs to another Reader account, so nothing changed. To connect it here, first sign in to the other account at</string>
+    <string name="delete_page_link">reader.hafa.cc/delete</string>
+    <string name="sync_in_use_steps">and delete that account.</string>
     <string name="sync_connecting">Connecting…</string>
     <string name="sync_syncing">Syncing…</string>
     <string name="sync_synced">Synced</string>
@@ -112,6 +127,7 @@
     <string name="sync_error">Sync error</string>
     <string name="sync_loading_older">Older articles are still loading.</string>
     <string name="sync_sign_in_failed">Sign-in did not work. Try again.</string>
+    <string name="sync_email_in_use">That email address already has a Reader account. Sign in with Apple, then connect Google on this screen.</string>
     <string name="sync_waiting">Waiting for you</string>
     <string name="sync_switch_body">This device holds another account\'s feeds and reading. Replace them with this account\'s, or cancel the sign-in.</string>
     <string name="sync_switch_replace">Replace this device\'s data</string>
@@ -121,6 +137,8 @@
     <string name="sync_delete_hint">Deletes your feeds, reading and settings from your account, then signs out. This device keeps its copy.</string>
     <string name="sync_deleting">Deleting…</string>
     <string name="sync_delete_failed">Could not delete the account. Try again.</string>
+    <string name="sync_delete_unfinished">Your synced data is deleted, but the account itself is not. Sign in and delete it again.</string>
+    <string name="sync_apple_still_listed">Your account is deleted, but Apple still lists Reader. To remove it, go to account.apple.com and choose Sign in with Apple, then Reader.</string>
     <!-- Android only: no app on the device can take the article. -->
     <string name="open_failed">No app on this device can open that link.</string>
     <string name="share_failed">No app on this device can share that link.</string>

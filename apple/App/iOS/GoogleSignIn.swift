@@ -67,19 +67,6 @@ final class GoogleSignIn {
     return try await exchange(code: code, verifier: verifier)
   }
 
-  /// The window to show the sign-in sheet over: the key window, else any window of a connected
-  /// scene, else a new window in the first scene.
-  private static func findAnchor() -> ASPresentationAnchor? {
-    let scenes = UIApplication.shared.connectedScenes.compactMap { scene in scene as? UIWindowScene
-    }
-    let windows = scenes.flatMap(\.windows)
-    if let window = windows.first(where: \.isKeyWindow) ?? windows.first {
-      return window
-    } else {
-      return scenes.first.map { scene in ASPresentationAnchor(windowScene: scene) }
-    }
-  }
-
   private func authorizationURL(challenge: String, state: String) -> URL {
     var components = URLComponents(
       url: Self.authorizationEndpoint, resolvingAgainstBaseURL: false)!
@@ -98,7 +85,7 @@ final class GoogleSignIn {
   }
 
   private func authorize(url: URL) async throws -> URL {
-    guard let anchor = Self.findAnchor() else {
+    guard let anchor = signInWindow() else {
       throw GoogleSignInError.noWindow
     }
     let presenter = Presenter(anchor: anchor)
@@ -186,7 +173,8 @@ final class GoogleSignIn {
       .replacingOccurrences(of: "=", with: "")
   }
 
-  private static func randomToken(byteCount: Int) -> String {
+  /// Random URL-safe text made from `byteCount` bytes.
+  static func randomToken(byteCount: Int) -> String {
     var generator = SystemRandomNumberGenerator()
     return base64URL(
       Data((0..<byteCount).map { _ in UInt8.random(in: .min ... .max, using: &generator) }))

@@ -217,14 +217,13 @@ private struct SyncRow: View {
       label: syncStatusText(report.status),
       count: 0,
       icon: {
-        if report.email.isEmpty {
+        if report.signedIn {
+          AccountAvatar(report: report, size: 24)
+        } else {
           Image(systemName: syncStatusSymbol(report.status))
             .foregroundStyle(syncStatusColor(report.status))
-        } else {
-          AccountAvatar(
-            email: report.email, photoUrl: report.photoUrl, status: report.status, size: 24)
         }
       },
-      action: { app.syncClicked() })
+      action: { app.show(.account) })
   }
 }

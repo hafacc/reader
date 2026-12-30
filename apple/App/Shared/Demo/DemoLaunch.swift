@@ -20,10 +20,19 @@
     case filters
     /// Adding a feed.
     case add
-    /// The account, signed in.
+    /// The account, signed in with Google.
     case account
+    /// The account, signed in with Apple with its email address and name withheld, just after
+    /// trying to connect another account's Google sign-in.
+    case accountApple = "account-apple"
+    /// The account, with Google and Apple connected.
+    case accountBoth = "account-both"
+    /// The account, just after trying to connect a sign-in whose email address is another account's.
+    case accountEmailTaken = "account-email-taken"
     /// The account, signed out.
     case signedOut = "signed-out"
+    /// The account, signed out after deleting it stopped halfway.
+    case deleteUnfinished = "delete-unfinished"
     /// First run: no feeds.
     case empty
     /// A list with nothing unread in it.
@@ -80,7 +89,24 @@
         app.syncOverride = SyncUi(
           report: SyncReport(
             status: .synced, email: "reader@example.com", retention: 90, feedsKnown: true,
-            caughtUp: true))
+            caughtUp: true, signedIn: true, providers: [.google]))
+      } else if screen == .accountApple {
+        app.syncOverride = SyncUi(
+          report: SyncReport(
+            status: .synced, feedsKnown: true, caughtUp: true, signedIn: true, providers: [.apple]),
+          connectProblem: .inUse)
+      } else if screen == .accountEmailTaken {
+        app.syncOverride = SyncUi(
+          report: SyncReport(
+            status: .synced, feedsKnown: true, caughtUp: true, signedIn: true, providers: [.apple]),
+          connectProblem: .emailInUse)
+      } else if screen == .deleteUnfinished {
+        app.syncOverride = SyncUi(report: SyncReport(status: .off), deleteFailed: true)
+      } else if screen == .accountBoth {
+        app.syncOverride = SyncUi(
+          report: SyncReport(
+            status: .synced, email: "x7k2m9q4wz@privaterelay.appleid.com", feedsKnown: true,
+            caughtUp: true, signedIn: true, name: "Sam Reader", providers: [.google, .apple]))
       }
       Task {
         try? await model.load()
@@ -111,7 +137,9 @@
         app.pick(.all)
         app.notify(Copy.checksDelayed, action: .openSettings)
       case .add: app.sheet = .add
-      case .account, .signedOut: app.show(.account)
+      case .account, .accountApple, .accountBoth, .accountEmailTaken, .signedOut,
+        .deleteUnfinished:
+        app.show(.account)
       case .contact: app.show(.contact)
       case .privacy: app.show(.privacy)
       case .failing: app.pick(.feedView(feedId("https://signal.example.org/feed")))

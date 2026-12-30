@@ -165,17 +165,48 @@ enum Copy {
   static let syncHeading = "Sync"
   /// Signed out: what signing in does, and that it is optional.
   static let syncExplain =
-    "Optional. Sign in with Google to keep your feeds and what you have read the same on every device."
-  /// Starts Google sign-in.
+    "Optional. Sign in to keep your feeds and what you have read the same on every device. Use the same sign-in on each one."
+  /// The sync row while signed out.
   static let syncSignIn = "Sign in"
+  /// Starts Google sign-in; Apple's button brings its own words.
+  static let syncContinueGoogle = "Continue with Google"
   /// First run: offered to someone whose feeds are in an account.
   static let firstRunSignInLine = "Already use Reader?"
-  /// First run: the sign-in button.
+  /// First run: what the sign-in buttons are for.
   static let firstRunSignIn = "Sign in to sync your feeds"
   /// Signs out; data stays on the device.
   static let syncSignOut = "Sign out"
   /// Before the signed-in account's email address.
   static let syncSignedInAs = "Signed in as"
+  /// In place of the line above when Apple gave neither an email address nor a name.
+  static let syncSignedInApple = "Signed in with Apple"
+  /// Heading of the list of sign-ins connected to the account.
+  static let syncSignIns = "Ways to sign in"
+  /// A Google account, in that list.
+  static let syncGoogle = "Google"
+  /// An Apple Account, in that list.
+  static let syncApple = "Apple"
+  /// Beside a sign-in that opens the account.
+  static let syncConnected = "Connected"
+  /// Above the button that connects Google to an account that signs in with Apple.
+  static let syncConnectGoogle = "Connect Google too, and either one opens this account."
+  /// Above the button that connects Apple to an account that signs in with Google.
+  static let syncConnectApple = "Connect Apple too, and either one opens this account."
+  /// Connecting a sign-in did not work.
+  static let syncConnectFailed = "Could not connect it. Try again."
+  /// The Google account to connect already opens another Reader account.
+  static let syncGoogleInUse =
+    "That Google account already has its own Reader account, so nothing changed. To use it, sign out and sign in with Google. To connect it here instead, first sign in with it at"
+  /// The Apple Account to connect already opens another Reader account.
+  static let syncAppleInUse =
+    "That Apple Account already has its own Reader account, so nothing changed. To use it, sign out and sign in with Apple. To connect it here instead, first sign in with it at"
+  /// The email address of the sign-in to connect belongs to another Reader account.
+  static let syncEmailTaken =
+    "The email address of that sign-in already belongs to another Reader account, so nothing changed. To connect it here, first sign in to the other account at"
+  /// The delete page's address, as a link after any of those three.
+  static let deletePageLink = "reader.hafa.cc/delete"
+  /// After that link.
+  static let syncInUseSteps = "and delete that account."
   /// Status while sync starts and the account is being checked.
   static let syncConnecting = "Connecting…"
   /// Status while changes are being sent or the account is being read.
@@ -203,6 +234,10 @@ enum Copy {
   static let retentionForever = "Forever"
   /// Sign-in did not work.
   static let syncSignInFailed = "Sign-in did not work. Try again."
+  /// Google sign-in was refused because its email address belongs to an account that signs in with
+  /// Apple; Firebase refuses it only that way around.
+  static let syncEmailInUse =
+    "That email address already has a Reader account. Sign in with Apple, then connect Google on this screen."
   /// This build has no sign-in settings, so sign-in is not offered.
   static let syncUnavailable = "Sign-in is not set up in this build of Reader."
   /// Status while a different account than last time waits for a choice.
@@ -225,6 +260,13 @@ enum Copy {
   static let syncDeleting = "Deleting…"
   /// Deleting the account did not work.
   static let syncDeleteFailed = "Could not delete the account. Try again."
+  /// Everything synced is deleted but removing the account itself did not work, so the person is
+  /// signed out.
+  static let syncDeleteUnfinished =
+    "Your synced data is deleted, but the account itself is not. Sign in and delete it again."
+  /// The account is deleted, but Apple could not be told to forget the app.
+  static let syncAppleStillListed =
+    "Your account is deleted, but Apple still lists Reader. To remove it, open Settings, tap your name, then Sign in with Apple, then Reader."
   /// Link to the privacy policy.
   static let privacy = "Privacy"
   /// Link to the terms of service.

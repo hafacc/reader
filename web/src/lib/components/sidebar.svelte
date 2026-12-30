@@ -102,12 +102,9 @@
     }
   }
 
-  /** Open the account, or sign in; a failed sign-in opens the account to show why. */
-  async function syncClicked(): Promise<void> {
+  function openAccount(): void {
     ondismiss();
-    if (reader.sync.signedIn || (await reader.sync.signIn())) {
-      onaccount();
-    }
+    onaccount();
   }
 
   function problemOf(icon: "all" | "starred" | "folder" | Feed): string {
@@ -291,15 +288,16 @@
   <button
     type="button"
     class="text-muted hover:bg-panel flex h-9 shrink-0 items-center gap-2.5 rounded-lg px-2.5 text-sm whitespace-nowrap"
-    onclick={syncClicked}
+    onclick={openAccount}
     onpointerenter={preloadSync}
     onfocus={preloadSync}
     title={reader.sync.statusText}
   >
     <span class="flex size-5 shrink-0 items-center justify-center">
-      {#if reader.sync.email}
+      {#if reader.sync.hasAccount}
         <AccountAvatar
           email={reader.sync.email}
+          name={reader.sync.name}
           photo={reader.sync.photo}
           status={reader.sync.status}
         />

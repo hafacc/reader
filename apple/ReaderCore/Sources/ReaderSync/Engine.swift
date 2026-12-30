@@ -4,17 +4,26 @@ public struct AuthState: Sendable, Equatable {
   public var known = false
   /// The account's id; nil when signed out.
   public var uid: String?
-  /// The account's email; empty when signed out.
+  /// The account's email; empty when signed out, or when the sign-in gave none.
   public var email = ""
   /// Address of the account's photo; empty when it has none or is signed out.
   public var photoUrl = ""
+  /// The account's name; empty when it gave none or is signed out.
+  public var name = ""
+  /// The sign-ins connected to the account; empty when signed out.
+  public var providers: Set<AccountProvider> = []
 
   /// A state with the given fields; nobody known by default.
-  public init(known: Bool = false, uid: String? = nil, email: String = "", photoUrl: String = "") {
+  public init(
+    known: Bool = false, uid: String? = nil, email: String = "", photoUrl: String = "",
+    name: String = "", providers: Set<AccountProvider> = []
+  ) {
     self.known = known
     self.uid = uid
     self.email = email
     self.photoUrl = photoUrl
+    self.name = name
+    self.providers = providers
   }
 }
 
@@ -23,29 +32,58 @@ public enum SignInResult: Sendable, Equatable {
   /// Signed in.
   case signedIn
 
-  /// The person closed the account chooser.
+  /// The person closed the sign-in.
   case closed
+
+  /// Its email belongs to an account that signs in another way, so nobody was signed in.
+  case emailInUse
 }
 
-/// Google sign-in through Firebase Auth; the app implements it, tests fake it.
+/// How connecting another sign-in to the account ended.
+public enum ConnectResult: Sendable, Equatable {
+  /// Either sign-in opens the account now.
+  case connected
+
+  /// The person closed the sign-in.
+  case closed
+
+  /// It belongs to another account, so nothing changed.
+  case inUse
+
+  /// Its email belongs to another account, so nothing changed.
+  case emailInUse
+}
+
+/// Google and Apple sign-in through Firebase Auth; the app implements it, tests fake it.
 @MainActor
 public protocol AccountAuth: AnyObject {
   /// Who is signed in.
   var state: WatchedValue<AuthState> { get }
 
-  /// Ask the person to choose a Google account and sign in with it.
-  func signIn() async throws -> SignInResult
+  /// Ask the person to sign in with `provider`.
+  func signIn(with provider: AccountProvider) async throws -> SignInResult
+
+  /// Ask the person to sign in with `provider` and connect it to the signed-in account; never
+  /// touches another account.
+  func connect(_ provider: AccountProvider) async throws -> ConnectResult
+
+  /// Read the account again, as after a sign-in was connected on another device.
+  func refresh() async throws
 
   /// Sign out here; other devices stay signed in.
   func signOut() async throws
 
-  /// Sign in again when the last sign-in is too old for Firebase to delete the account; throws
-  /// when it cannot, as when the person closes the chooser.
-  func ensureRecentSignIn() async throws
+  /// Have the person confirm deleting the account by signing in again with `provider`, which may
+  /// be skipped for a recent Google sign-in; false when they close it.
+  func confirm(with provider: AccountProvider) async throws -> Bool
 
-  /// Delete the signed-in Firebase user, signing in again first when Firebase asks for a recent
-  /// sign-in.
-  func deleteUser() async throws
+  /// Take back Apple's grant to the app, with what the last Apple confirmation gave; needs the
+  /// account still signed in.
+  func revokeApple() async throws
+
+  /// Delete the signed-in Firebase user; false when Firebase wants the person to confirm first,
+  /// since they last did too long ago.
+  func deleteUser() async throws -> Bool
 }
 
 /// Each account's Firestore documents, and whether the network is up.
@@ -58,33 +96,75 @@ public protocol SyncBackend: AnyObject {
   func store(for uid: String) -> any AccountStore
 }
 
+/// Why the last sign-in did not happen.
+public enum SignInProblem: Sendable, Equatable {
+  /// It did not work.
+  case failed
+
+  /// Its email belongs to an account that signs in another way.
+  case emailInUse
+}
+
+/// Why the last attempt to connect a sign-in changed nothing.
+public enum ConnectProblem: Sendable, Equatable {
+  /// It did not work.
+  case failed
+
+  /// It belongs to another account.
+  case inUse
+
+  /// Its email belongs to another account.
+  case emailInUse
+}
+
+/// Why deleting the account stopped.
+private enum DeleteError: Error {
+  /// The second sign-in, asked for because the first was too long ago, was closed.
+  case confirmationClosed
+  /// Firebase did not take the second sign-in as recent.
+  case notRecent
+}
+
 /// What the sync section of the app shows.
 public struct SyncUi: Sendable, Equatable {
   /// How sync is doing.
   public var report = SyncReport()
-  /// Whether the last sign-in attempt failed.
-  public var signInFailed = false
+  /// Why the last sign-in did not happen; nil when it did, or was closed.
+  public var signInProblem: SignInProblem?
+  /// Whether another sign-in is being connected.
+  public var connecting = false
+  /// Why the last sign-in was not connected; nil when it was, or was closed.
+  public var connectProblem: ConnectProblem?
   /// Whether the account is being deleted.
   public var deleting = false
-  /// Whether the last attempt to delete the account failed.
+  /// Whether the last attempt to delete the account failed; while signed out, its data is gone but
+  /// the account itself is not.
   public var deleteFailed = false
+  /// Whether the account was deleted while Apple kept listing the app, which the person can remove.
+  public var appleStillListed = false
 
   /// A state with the given fields; signed out and idle by default.
   public init(
     report: SyncReport = SyncReport(),
-    signInFailed: Bool = false,
+    signInProblem: SignInProblem? = nil,
+    connecting: Bool = false,
+    connectProblem: ConnectProblem? = nil,
     deleting: Bool = false,
-    deleteFailed: Bool = false
+    deleteFailed: Bool = false,
+    appleStillListed: Bool = false
   ) {
     self.report = report
-    self.signInFailed = signInFailed
+    self.signInProblem = signInProblem
+    self.connecting = connecting
+    self.connectProblem = connectProblem
     self.deleting = deleting
     self.deleteFailed = deleteFailed
+    self.appleStillListed = appleStillListed
   }
 
   /// Whether an account is signed in, or signing in.
   public var signedIn: Bool {
-    !report.email.isEmpty || report.status == .connecting
+    report.signedIn || report.status == .connecting
   }
 }
 
@@ -92,8 +172,8 @@ public struct SyncUi: Sendable, Equatable {
 // before) and when the app leaves the screen.
 private let pendingWritesWaitMs: Int64 = 5_000
 
-/// Optional Google sign-in and Firestore sync, following the signed-in account; the same rules as
-/// the web's `sync.svelte.ts` and `startFirebase`.
+/// Optional sign-in with Google or Apple and Firestore sync, following the signed-in account; the
+/// same rules as the web's `sync.svelte.ts` and `startFirebase`.
 ///
 /// It starts following `AccountAuth.state` and `SyncBackend.online` as soon as it is made, and
 /// shows how it is doing in `ui`. Made with `inBackground`, as in a process woken only to check
@@ -260,21 +340,78 @@ public final class SyncEngine: SyncSink {
       retention: session?.retention ?? nil,
       photoUrl: known.uid == nil ? "" : known.photoUrl,
       feedsKnown: session?.feedsKnown ?? false,
-      caughtUp: session?.caughtUp ?? false
+      caughtUp: session?.caughtUp ?? false,
+      signedIn: known.uid != nil,
+      name: known.uid == nil ? "" : known.name,
+      providers: known.uid == nil ? [] : known.providers
     )
   }
 
-  /// Sign in with Google and start syncing.
-  public func signIn() {
-    ui.value.signInFailed = false
+  /// Sign in with `provider` and start syncing.
+  public func signIn(with provider: AccountProvider) {
+    ui.value.signInProblem = nil
+    ui.value.connectProblem = nil
+    ui.value.deleteFailed = false
+    ui.value.appleStillListed = false
     tasks.launch {
       do {
-        _ = try await self.auth.signIn()
+        if try await self.auth.signIn(with: provider) == .emailInUse {
+          self.ui.value.signInProblem = .emailInUse
+        }
       } catch is CancellationError {
       } catch {
         syncLogger.warning("sign-in failed: \(error)")
-        self.ui.value.signInFailed = true
+        self.ui.value.signInProblem = .failed
       }
+    }
+  }
+
+  /// Connect `provider` to the signed-in account, so either sign-in opens it.
+  ///
+  /// One that belongs to another account is left there: accounts are never merged.
+  public func connect(_ provider: AccountProvider) {
+    if uid != nil && !ui.value.connecting {
+      ui.value.connecting = true
+      ui.value.connectProblem = nil
+      tasks.launch {
+        do {
+          switch try await self.auth.connect(provider) {
+          case .inUse: self.ui.value.connectProblem = .inUse
+          case .emailInUse: self.ui.value.connectProblem = .emailInUse
+          case .connected, .closed: break
+          }
+        } catch is CancellationError {
+        } catch {
+          syncLogger.warning("could not connect a sign-in: \(error)")
+          // it also fails when another device connected one already
+          await self.readAccountAgain()
+          if !self.auth.state.value.providers.contains(provider) {
+            self.ui.value.connectProblem = .failed
+          }
+        }
+        self.ui.value.connecting = false
+        self.report()
+      }
+    }
+  }
+
+  /// Read which sign-ins the account has, as when its screen opens: another device may have
+  /// connected one.
+  public func refreshAccount() {
+    if uid != nil {
+      ui.value.connectProblem = nil
+      tasks.launch {
+        await self.readAccountAgain()
+        self.report()
+      }
+    }
+  }
+
+  private func readAccountAgain() async {
+    do {
+      try await auth.refresh()
+    } catch {
+      syncLogger.debug("could not read the account again: \(error)")
     }
   }
 
@@ -341,23 +478,31 @@ public final class SyncEngine: SyncSink {
     }
   }
 
-  /// Delete the signed-in account: its feeds, entries and settings in Firestore, this device's
-  /// sync progress for it, and the Google sign-in itself, then sign out.
+  /// Delete the signed-in account: Apple's grant to the app when Apple is connected, its feeds,
+  /// entries and settings in Firestore, this device's sync progress for it, and the sign-in
+  /// itself, then sign out.
   ///
-  /// Shared article text stays, and so does everything on this device.
+  /// Shared article text stays, and so does everything on this device. Closing the sign-in that
+  /// confirms it changes nothing.
   public func deleteAccount() {
     if let account = uid {
       ui.value.deleting = true
       ui.value.deleteFailed = false
+      ui.value.appleStillListed = false
       tasks.launch {
         do {
-          // before anything stops, so a closed chooser leaves sync as it was
-          try await self.auth.ensureRecentSignIn()
-          try await self.emptyAccount(account)
-          if self.preferences.get(accountKey) == account {
-            self.preferences.set(accountKey, nil)
+          // Apple may have been connected on another device, and then has a grant to take back
+          await self.readAccountAgain()
+          let provider = confirmingProvider(self.auth.state.value.providers)
+          // before anything stops, so closing it leaves sync as it was
+          if try await self.auth.confirm(with: provider) {
+            let forgotten = try await self.emptyAccount(account, confirmedWith: provider)
+            if self.preferences.get(accountKey) == account {
+              self.preferences.set(accountKey, nil)
+            }
+            self.ui.value.appleStillListed = !forgotten
+            await self.signOutAfterDelete()
           }
-          try await self.auth.signOut()
         } catch is CancellationError {
         } catch {
           syncLogger.warning("could not delete the account: \(error)")
@@ -369,12 +514,16 @@ public final class SyncEngine: SyncSink {
     }
   }
 
-  /// Stop syncing, delete the account's documents and its sign-in.
+  /// Stop syncing, take back Apple's grant when `provider` is Apple, whose code for that lasts
+  /// five minutes, then delete the account's documents and its sign-in. Returns whether Apple no
+  /// longer lists the app.
   ///
   /// On a failure before the documents are gone sync carries on for the account; after, it signs
   /// out instead, so the next full pass does not upload this device's data back into the emptied
   /// account.
-  private func emptyAccount(_ account: String) async throws {
+  private func emptyAccount(
+    _ account: String, confirmedWith provider: AccountProvider
+  ) async throws -> Bool {
     var emptied = false
     let wasWaiting = waiting
     waiting = false
@@ -383,11 +532,22 @@ public final class SyncEngine: SyncSink {
     session = nil
     heldForDelete = []
     do {
+      var forgotten = try await revokeApple(confirmedWith: provider)
       try await backend.store(for: account).deleteAccountData()
       emptied = true
       preferences.set(stateKey(account), nil)
-      try await auth.deleteUser()
+      if try await !auth.deleteUser() {
+        guard try await auth.confirm(with: provider) else {
+          throw DeleteError.confirmationClosed
+        }
+        // signing in with Apple again granted access again
+        forgotten = try await revokeApple(confirmedWith: provider)
+        guard try await auth.deleteUser() else {
+          throw DeleteError.notRecent
+        }
+      }
       heldForDelete = nil
+      return forgotten
     } catch {
       let held = heldForDelete ?? []
       heldForDelete = nil
@@ -399,17 +559,33 @@ public final class SyncEngine: SyncSink {
         }
       }
       if emptied {
-        await signOutAfterFailedDelete()
+        await signOutAfterDelete()
       }
       throw error
     }
   }
 
-  private func signOutAfterFailedDelete() async {
+  // Deleting goes on when this fails: the person asked for the account to go, and can remove the
+  // app at Apple themselves.
+  private func revokeApple(confirmedWith provider: AccountProvider) async throws -> Bool {
+    do {
+      if provider == .apple {
+        try await auth.revokeApple()
+      }
+      return true
+    } catch let cancelled as CancellationError {
+      throw cancelled
+    } catch {
+      syncLogger.warning("could not revoke the Apple sign-in: \(error)")
+      return false
+    }
+  }
+
+  private func signOutAfterDelete() async {
     do {
       try await auth.signOut()
     } catch {
-      syncLogger.warning("could not sign out after a failed delete: \(error)")
+      syncLogger.warning("could not sign out after deleting: \(error)")
     }
   }
 

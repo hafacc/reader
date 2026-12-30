@@ -28,29 +28,20 @@ struct AccountScreen: View {
     Form {
       if report.status == .waiting {
         Section {
-          LabeledContent(Copy.syncSignedInAs, value: report.email)
+          if shownAs(report).isEmpty {
+            Text(Copy.syncSignedInApple)
+          } else {
+            LabeledContent(Copy.syncSignedInAs, value: shownAs(report))
+          }
           Text(Copy.syncSwitchBody)
             .font(.subheadline)
           Button(Copy.syncSwitchReplace) { app.replaceLocal() }
           Button(Copy.syncSwitchCancel, role: .cancel) { app.syncEngine?.signOut() }
         }
-      } else if !report.email.isEmpty {
+      } else if report.signedIn {
         signedIn(sync)
       } else {
-        Section {
-          Button {
-            app.signIn()
-          } label: {
-            Label(Copy.syncSignIn, systemImage: "person.crop.circle")
-          }
-          .disabled(!app.signInAvailable || report.status == .connecting)
-          if sync.signInFailed {
-            Text(Copy.syncSignInFailed)
-              .foregroundStyle(.red)
-          }
-        } footer: {
-          Text(app.signInAvailable ? Copy.syncExplain : Copy.syncUnavailable)
-        }
+        signedOut(sync)
       }
       Section {
         NavigationLink(Copy.privacy, value: Route.privacy)
@@ -64,6 +55,89 @@ struct AccountScreen: View {
     }
     .navigationTitle(Copy.syncHeading)
     .navigationBarTitleDisplayMode(.large)
+    .onAppear { app.syncEngine?.refreshAccount() }
+  }
+
+  /// What names the account; empty when Apple gave neither an email address nor a name.
+  private func shownAs(_ report: SyncReport) -> String {
+    report.email.isEmpty ? report.name : report.email
+  }
+
+  @ViewBuilder
+  private func signedOut(_ sync: SyncUi) -> some View {
+    Section {
+      if let problem = signedOutProblem(sync) {
+        Text(problem)
+          .foregroundStyle(.red)
+      }
+    } footer: {
+      VStack(spacing: 12) {
+        Text(app.signInAvailable ? Copy.syncExplain : Copy.syncUnavailable)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        ForEach(AccountProvider.allCases, id: \.self) { provider in
+          ProviderButton(provider: provider) { app.signIn(with: provider) }
+        }
+        .disabled(!app.signInAvailable || sync.report.status == .connecting)
+      }
+    }
+  }
+
+  private func signedOutProblem(_ sync: SyncUi) -> String? {
+    switch sync.signInProblem {
+    case .failed: Copy.syncSignInFailed
+    case .emailInUse: Copy.syncEmailInUse
+    case nil:
+      if sync.deleteFailed {
+        Copy.syncDeleteUnfinished
+      } else {
+        sync.appleStillListed ? Copy.syncAppleStillListed : nil
+      }
+    }
+  }
+
+  /// Which sign-ins open the account, and a button to connect the missing one.
+  @ViewBuilder
+  private func signIns(_ sync: SyncUi) -> some View {
+    let connected = AccountProvider.allCases.filter(sync.report.providers.contains)
+    let missing = AccountProvider.allCases.filter { provider in !connected.contains(provider) }
+    Section {
+      ForEach(connected, id: \.self) { provider in
+        LabeledContent(
+          provider == .google ? Copy.syncGoogle : Copy.syncApple, value: Copy.syncConnected)
+      }
+      ForEach(missing, id: \.self) { provider in
+        VStack(alignment: .leading, spacing: 12) {
+          Text(provider == .google ? Copy.syncConnectGoogle : Copy.syncConnectApple)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+          ProviderButton(provider: provider) { app.syncEngine?.connect(provider) }
+            .disabled(sync.connecting || sync.deleting)
+          switch sync.connectProblem {
+          case .failed: connectProblem(AttributedString(Copy.syncConnectFailed))
+          case .inUse:
+            connectProblem(inUse(provider == .google ? Copy.syncGoogleInUse : Copy.syncAppleInUse))
+          case .emailInUse: connectProblem(inUse(Copy.syncEmailTaken))
+          case nil: EmptyView()
+          }
+        }
+        .padding(.vertical, 4)
+      }
+    } header: {
+      Text(Copy.syncSignIns)
+    }
+  }
+
+  /// `problem`, that a sign-in belongs to another account, with a link to the page that deletes that
+  /// one without touching this device.
+  private func inUse(_ problem: String) -> AttributedString {
+    linked(
+      "\(problem) [\(Copy.deletePageLink)](\(SyncConfig.siteURL)/delete) \(Copy.syncInUseSteps)")
+  }
+
+  private func connectProblem(_ text: AttributedString) -> some View {
+    Text(text)
+      .font(.subheadline)
+      .foregroundStyle(.red)
   }
 
   @ViewBuilder
@@ -71,14 +145,19 @@ struct AccountScreen: View {
     let report = sync.report
     Section {
       HStack(spacing: 14) {
-        AccountAvatar(
-          email: report.email, photoUrl: report.photoUrl, status: report.status, size: 44)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(Copy.syncSignedInAs)
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-          Text(report.email)
-            .lineLimit(1)
+        AccountAvatar(report: report, size: 44)
+        if shownAs(report).isEmpty {
+          Text(Copy.syncSignedInApple)
+        } else {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(Copy.syncSignedInAs)
+              .font(.subheadline)
+              .foregroundStyle(.secondary)
+            Text(shownAs(report))
+              .lineLimit(1)
+              // a hidden address is long, and people need all of it
+              .minimumScaleFactor(0.6)
+          }
         }
       }
       .accessibilityElement(children: .combine)
@@ -94,6 +173,7 @@ struct AccountScreen: View {
           .foregroundStyle(.secondary)
       }
     }
+    signIns(sync)
     Section {
       Picker(
         Copy.retentionLabel,
@@ -191,10 +271,10 @@ struct ContactScreen: View {
       }
     }
   }
+}
 
-  private func linked(_ markdown: String) -> AttributedString {
-    (try? AttributedString(markdown: markdown)) ?? AttributedString(markdown)
-  }
+private func linked(_ markdown: String) -> AttributedString {
+  (try? AttributedString(markdown: markdown)) ?? AttributedString(markdown)
 }
 
 /// Which policy a ``PolicyScreen`` shows.

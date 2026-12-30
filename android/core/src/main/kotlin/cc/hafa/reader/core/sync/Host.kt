@@ -31,7 +31,7 @@ enum class SyncStatus {
 data class SyncReport(
     /** How sync is doing. */
     val status: SyncStatus = SyncStatus.Off,
-    /** The signed-in account's email; empty when signed out. */
+    /** The signed-in account's email; empty when signed out, or when the sign-in gave none. */
     val email: String = "",
     /** Whether entries older than the recent window are still being loaded. */
     val loadingOlder: Boolean = false,
@@ -43,6 +43,12 @@ data class SyncReport(
     val feedsKnown: Boolean = false,
     /** Whether what the account had when this session began is stored here, all but entries older than the recent window; false when signed out. */
     val caughtUp: Boolean = false,
+    /** Whether an account is signed in; its email can be empty even so. */
+    val signedIn: Boolean = false,
+    /** The signed-in account's name; empty when it gave none. */
+    val name: String = "",
+    /** The sign-ins connected to the account; empty when signed out. */
+    val providers: Set<AccountProvider> = emptySet(),
 )
 
 /** Everything stored on this device, as sync reads it. */

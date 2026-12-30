@@ -6,7 +6,7 @@ export const siteTitle = "Reader: a simple RSS reader with optional sync";
 
 /** What the site is, for search results and link previews. */
 export const siteDescription =
-  "An RSS reader that keeps your feeds and articles on your device, with optional sync through Google sign-in. Runs in desktop Chrome and on Android.";
+  "An RSS reader that keeps your feeds and articles on your device, with optional sync when you sign in with Google or Apple. Runs in desktop Chrome and on Android.";
 
 /** The link-preview picture, 1200 by 630. */
 export const ogImage = {

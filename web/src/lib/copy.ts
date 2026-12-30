@@ -133,6 +133,9 @@ export const copy = {
   deleteGroupHint: "The feeds in this group stay in your list, with no group.",
   unsubscribe: "Unsubscribe",
   confirmUnsubscribe: "Press again to unsubscribe",
+  /** Title of the pane with the sync section and the keyboard shortcuts. */
+  accountTitle: "Account and shortcuts",
+  /** Heading of the keyboard shortcuts, under the sync section. */
   shortcutsTitle: "Keyboard shortcuts",
   keyNext: "Next article",
   keyPrevious: "Previous article",
@@ -177,19 +180,52 @@ export const copy = {
   expanded: "Expanded",
   /** A group in the iPhone app's feed list whose feeds are hidden, for screen readers. */
   collapsed: "Collapsed",
-  /** Heading of the sign-in and sync section in the shortcuts panel. */
+  /** Heading of the sign-in and sync section in the account pane. */
   syncHeading: "Sync",
   /** Signed out: one sentence on what signing in does, and that it is optional. */
   syncExplain:
-    "Optional. Sign in with Google to keep your feeds and what you have read the same on every device.",
-  /** Button that starts Google sign-in. */
+    "Optional. Sign in to keep your feeds and what you have read the same on every device. Use the same sign-in on each one.",
+  /** The sidebar's sync row while signed out, which opens the account. */
   syncSignIn: "Sign in",
+  /** Button that signs in with, or connects, a Google account. */
+  syncContinueGoogle: "Continue with Google",
+  /** Button that signs in with, or connects, an Apple Account; Apple allows only its own wordings. */
+  syncContinueApple: "Continue with Apple",
   firstRunSignInLine: "Already use Reader?",
   firstRunSignIn: "Sign in to sync your feeds",
   /** Button that signs out; data stays on the device. */
   syncSignOut: "Sign out",
   /** Label shown before the signed-in account's email address. */
   syncSignedInAs: "Signed in as",
+  /** In place of the line above when Apple gave neither an email address nor a name. */
+  syncSignedInApple: "Signed in with Apple",
+  /** Heading of the list of sign-ins connected to the account. */
+  syncSignIns: "Ways to sign in",
+  /** A Google account, in that list. */
+  syncGoogle: "Google",
+  /** An Apple Account, in that list. */
+  syncApple: "Apple",
+  /** Beside a sign-in that opens the account. */
+  syncConnected: "Connected",
+  /** Above the button that connects Google to an account that signs in with Apple. */
+  syncConnectGoogle: "Connect Google too, and either one opens this account.",
+  /** Above the button that connects Apple to an account that signs in with Google. */
+  syncConnectApple: "Connect Apple too, and either one opens this account.",
+  /** Connecting a sign-in did not work. */
+  syncConnectFailed: "Could not connect it. Try again.",
+  /** The Google account to connect already opens another Reader account; before the delete page's link. */
+  syncGoogleInUse:
+    "That Google account already has its own Reader account, so nothing changed. To use it, sign out and sign in with Google. To connect it here instead, first sign in with it at",
+  /** The Apple Account to connect already opens another Reader account; before the delete page's link. */
+  syncAppleInUse:
+    "That Apple Account already has its own Reader account, so nothing changed. To use it, sign out and sign in with Apple. To connect it here instead, first sign in with it at",
+  /** The email address of the sign-in to connect belongs to another Reader account; before the delete page's link. */
+  syncEmailTaken:
+    "The email address of that sign-in already belongs to another Reader account, so nothing changed. To connect it here, first sign in to the other account at",
+  /** The delete page's address, as a link. */
+  deletePageLink: "reader.hafa.cc/delete",
+  /** After that link. */
+  syncInUseSteps: "and delete that account.",
   /** Status while Firebase starts and the account is being checked. */
   syncConnecting: "Connecting…",
   /** Status while changes are being sent or the account is being read. */
@@ -211,6 +247,9 @@ export const copy = {
   retentionForever: "Forever",
   /** Shown when sign-in did not work. */
   syncSignInFailed: "Sign-in did not work. Try again.",
+  /** Google sign-in was refused because its email address belongs to an account that signs in with Apple; Firebase refuses it only that way around. */
+  syncEmailInUse:
+    "That email address already has a Reader account. Sign in with Apple, then connect Google on this screen.",
   /** In place of the sign-in explanation in an iPhone app built without sign-in settings. */
   syncUnavailable: "Sign-in is not set up in this build of Reader.",
   /** Shown when the browser blocked the sign-in window. */
@@ -230,8 +269,6 @@ export const copy = {
   deletePageTitle: "Delete your Reader account",
   deleteSignInLine:
     "Sign in to delete your account and everything synced to it.",
-  deleteContinueGoogle: "Continue with Google",
-  deleteSignedInAs: "Signed in as",
   deleteOtherAccount: "Use a different account",
   deleteExplain:
     "This deletes your account and everything synced to it: your feeds, articles, read marks and settings. It happens right away and can't be undone. Copies on your devices stay where they are.",
@@ -239,8 +276,12 @@ export const copy = {
   deleteFailedPage:
     "Deleting didn't finish. Some data may already be gone. Please try again.",
   deleteDone: "Your account is deleted.",
+  /** On the delete page, when Google sign-in was refused because its email address belongs to an account that signs in with Apple. */
+  deleteEmailInUse:
+    "That email address has a Reader account that signs in with Apple. Continue with Apple instead.",
   deleteLoading: "Loading",
-  deleteAndroid: "The Android app has the same option in its account screen.",
+  deleteInApps:
+    "The Android and iPhone apps have the same option in their account screens.",
   /** The same button once pressed, asking for a second press. */
   syncDeleteConfirm: "Press again to delete your account",
   /** What deleting the account does. */
@@ -250,6 +291,15 @@ export const copy = {
   syncDeleting: "Deleting…",
   /** Deleting the account did not work. */
   syncDeleteFailed: "Could not delete the account. Try again.",
+  /** Everything synced is deleted but removing the account itself did not work, so the person is signed out. */
+  syncDeleteUnfinished:
+    "Your synced data is deleted, but the account itself is not. Sign in and delete it again.",
+  /** The account is deleted, but Apple could not be told to forget the app; around its link. */
+  appleListed:
+    "Your account is deleted, but Apple still lists Reader. To remove it, go to",
+  /** Where to remove it. */
+  appleListedLink: "account.apple.com",
+  appleListedSteps: "and choose Sign in with Apple, then Reader.",
   /** What the landing page says to a browser with script turned off. */
   noScript: "Reader needs JavaScript to run.",
   /** Link to the privacy policy. */

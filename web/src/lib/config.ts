@@ -41,6 +41,9 @@ export const betaGroupUrl = "https://groups.google.com/g/hafa-beta";
 export const playTestingUrl =
   "https://play.google.com/apps/testing/cc.hafa.reader";
 
+/** Where someone manages the apps that use their Apple Account. */
+export const appleAccountUrl = "https://account.apple.com";
+
 /** What the Firebase SDK needs to reach a project. */
 export interface FirebaseSettings {
   /** Web API key. */

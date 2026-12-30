@@ -28,7 +28,7 @@ public enum SyncStatus: Sendable, Equatable {
 public struct SyncReport: Sendable, Equatable {
   /// How sync is doing.
   public var status: SyncStatus = .off
-  /// The signed-in account's email; empty when signed out.
+  /// The signed-in account's email; empty when signed out, or when the sign-in gave none.
   public var email = ""
   /// Whether entries older than the recent window are still being loaded.
   public var loadingOlder = false
@@ -41,6 +41,12 @@ public struct SyncReport: Sendable, Equatable {
   /// Whether what the account had when this session began is stored here, all but entries older
   /// than the recent window; false when signed out.
   public var caughtUp = false
+  /// Whether an account is signed in; its email can be empty even so.
+  public var signedIn = false
+  /// The signed-in account's name; empty when it gave none.
+  public var name = ""
+  /// The sign-ins connected to the account; empty when signed out.
+  public var providers: Set<AccountProvider> = []
 
   /// A report with the given fields; signed out by default.
   public init(
@@ -50,7 +56,10 @@ public struct SyncReport: Sendable, Equatable {
     retention: RetentionDays = nil,
     photoUrl: String = "",
     feedsKnown: Bool = false,
-    caughtUp: Bool = false
+    caughtUp: Bool = false,
+    signedIn: Bool = false,
+    name: String = "",
+    providers: Set<AccountProvider> = []
   ) {
     self.status = status
     self.email = email
@@ -59,6 +68,9 @@ public struct SyncReport: Sendable, Equatable {
     self.photoUrl = photoUrl
     self.feedsKnown = feedsKnown
     self.caughtUp = caughtUp
+    self.signedIn = signedIn
+    self.name = name
+    self.providers = providers
   }
 }
 

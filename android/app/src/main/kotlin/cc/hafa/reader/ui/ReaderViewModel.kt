@@ -20,10 +20,12 @@ import cc.hafa.reader.core.ReaderModel
 import cc.hafa.reader.core.ReaderState
 import cc.hafa.reader.core.ReaderView
 import cc.hafa.reader.core.ReadingFont
+import cc.hafa.reader.core.Selection
 import cc.hafa.reader.core.covers
 import cc.hafa.reader.core.loadingBusy
-import cc.hafa.reader.core.Selection
+import cc.hafa.reader.core.sync.AccountProvider
 import cc.hafa.reader.core.sync.RetentionDays
+import cc.hafa.reader.core.sync.SignInProblem
 import cc.hafa.reader.core.sync.SyncEngine
 import cc.hafa.reader.core.sync.SyncReport
 import cc.hafa.reader.core.sync.SyncStatus
@@ -45,6 +47,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -141,7 +144,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     /** What the sync section shows; connecting until sync has started, and signed out if it could not. */
     val syncUi: StateFlow<SyncUi> = combine(syncEngine, syncBroken, brokenSignIn) { engine, broken, tapped -> Triple(engine, broken, tapped) }
         .flatMapLatest { (engine, broken, tapped) ->
-            engine?.ui ?: flowOf(if (broken) SyncUi(SyncReport(SyncStatus.Off), signInFailed = tapped) else SyncUi(SyncReport(SyncStatus.Connecting)))
+            engine?.ui ?: flowOf(if (broken) SyncUi(SyncReport(SyncStatus.Off), signInProblem = SignInProblem.Failed.takeIf { tapped }) else SyncUi(SyncReport(SyncStatus.Connecting)))
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, SyncUi(SyncReport(SyncStatus.Connecting)))
 
@@ -203,8 +206,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         viewModelScope.launch(logFailures) {
-            // the drawer has no room for why sign-in failed; the account screen says it
-            syncUi.map { sync -> sync.signInFailed }.distinctUntilChanged().filter { failed -> failed }.collect { showAccount() }
+            // the account screen says why: the empty reader has no room, and Android may have restarted the app behind Apple's page
+            syncUi.map { sync -> sync.signInProblem ?: sync.connectProblem }.distinctUntilChanged().filterNotNull().collect { showAccount() }
         }
         viewModelScope.launch(logFailures) {
             syncUi.map { sync -> sync.report.status }
@@ -328,25 +331,26 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** The sidebar's sync row: sign in, or show the account when signed in. */
-    fun syncClicked() {
-        if (syncUi.value.signedIn) {
-            showAccount()
-        } else {
-            signIn()
-        }
-    }
-
-    /** Sign in with Google and start syncing; fails at once when sync could not start. */
-    fun signIn() {
+    /** Sign in with [provider] and start syncing; fails at once when sync could not start. */
+    fun signIn(provider: AccountProvider) {
         val engine = syncEngine.value
         if (engine != null) {
             accountAwaited.value = true
-            engine.signIn()
+            engine.signIn(provider)
         } else if (syncBroken.value) {
             brokenSignIn.value = true
             showAccount()
         }
+    }
+
+    /** Connect [provider] to the signed-in account, so either sign-in opens it. */
+    fun connect(provider: AccountProvider) {
+        syncEngine.value?.connect(provider)
+    }
+
+    /** Read which sign-ins the account has, as its screen opens. */
+    fun refreshAccount() {
+        syncEngine.value?.refreshAccount()
     }
 
     /** Choose how long the signed-in account keeps synced articles; null keeps them forever. */

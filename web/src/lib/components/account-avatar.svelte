@@ -1,15 +1,20 @@
 <script lang="ts">
+  import User from "@lucide/svelte/icons/user";
+  import { accountInitial } from "#lib/sync/accounts.ts";
   import type { SyncStatus } from "#lib/sync/host.ts";
 
   const {
     email,
+    name = "",
     photo = "",
     status,
     size = 22,
     big = false,
   }: {
     email: string;
-    /** The account's picture; the first letter shows until it loads, and instead when there is none or it fails. */
+    /** The account's name, whose letter shows when Apple hides the email or gives none. */
+    name?: string;
+    /** The account's picture; the letter, or a person without one, shows until it loads, and instead when there is none or it fails. */
     photo?: string;
     status: SyncStatus;
     /** Width and height in pixels. */
@@ -32,6 +37,8 @@
     return tones[status];
   });
 
+  const initial = $derived(accountInitial(email, name));
+
   let loadedPhoto = $state("");
   let failedPhoto = $state("");
 </script>
@@ -42,7 +49,11 @@
     style:width="{size}px"
     style:height="{size}px"
     style:font-size="{size / 2}px"
-    >{email.charAt(0).toUpperCase()}</span
+    >{#if initial}
+      {initial}
+    {:else}
+      <User class="size-2/3" />
+    {/if}</span
   >
   {#if photo !== "" && photo !== failedPhoto}
     <!-- biome-ignore lint/a11y/noNoninteractiveElementInteractions: the letter shows until the picture loads, and stays when it fails -->

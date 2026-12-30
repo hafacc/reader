@@ -1,5 +1,4 @@
 <script lang="ts">
-  import LogIn from "@lucide/svelte/icons/log-in";
   import Menu from "@lucide/svelte/icons/menu";
   import { onMount, untrack } from "svelte";
   import { fade, fly } from "svelte/transition";
@@ -15,6 +14,7 @@
   import IosUnavailable from "#lib/components/ios-unavailable.svelte";
   import Logo from "#lib/components/logo.svelte";
   import PhoneBar from "#lib/components/phone-bar.svelte";
+  import ProviderButton from "#lib/components/provider-button.svelte";
   import SettingsPane from "#lib/components/settings-pane.svelte";
   import ShortcutsPane from "#lib/components/shortcuts-pane.svelte";
   import Sidebar from "#lib/components/sidebar.svelte";
@@ -33,6 +33,10 @@
     viewKey,
   } from "#lib/reader.svelte.ts";
   import { applyReadingFont } from "#lib/reading-font.ts";
+  import {
+    ACCOUNT_PROVIDERS,
+    type AccountProvider,
+  } from "#lib/sync/accounts.ts";
   import type { InfoPage, Place } from "#lib/types.ts";
   import { goto } from "$app/navigation";
   import { asset } from "$app/paths";
@@ -251,8 +255,8 @@
   }
 
   /** Sign in from the empty reader; a failed or blocked sign-in opens the account to show why. */
-  async function signInFromEmpty(): Promise<void> {
-    if (await reader.sync.signIn()) {
+  async function signInFromEmpty(provider: AccountProvider): Promise<void> {
+    if (await reader.sync.signIn(provider)) {
       showAccount();
     }
   }
@@ -468,6 +472,10 @@
       <div class="min-h-0 md:col-span-2">
         <InfoPane page={infoShown} onback={back} onpage={showInfo} />
       </div>
+    {:else if reader.feeds.length === 0 && helpShown}
+      <div class="min-h-0 md:col-span-2">
+        <ShortcutsPane {reader} onback={back} onpage={showInfo} />
+      </div>
     {:else if reader.feeds.length === 0}
       <div
         class="flex min-h-0 flex-col md:col-span-2"
@@ -496,16 +504,14 @@
                       class="bg-accent-soft flex flex-col gap-3 rounded-xl p-4"
                     >
                       <p class="font-semibold">{copy.firstRunSignInLine}</p>
-                      <button
-                        type="button"
-                        class="border-accent bg-page text-accent hover:bg-side flex min-h-11 items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold"
-                        onpointerenter={preloadSignIn}
-                        onfocus={preloadSignIn}
-                        onclick={() => logFailure(signInFromEmpty())}
-                      >
-                        <LogIn class="size-4" aria-hidden="true" />
-                        {copy.firstRunSignIn}
-                      </button>
+                      <p class="text-sm">{copy.firstRunSignIn}</p>
+                      {#each ACCOUNT_PROVIDERS as provider (provider)}
+                        <ProviderButton
+                          {provider}
+                          onpreload={preloadSignIn}
+                          onpress={() => logFailure(signInFromEmpty(provider))}
+                        />
+                      {/each}
                     </div>
                   {/if}
                 {/snippet}

@@ -46,7 +46,7 @@ struct SyncEngineTests {
     reader.addFeed(address, items: ["one", "two"])
     let id = feedId(address)
     reader.changeSettings("feed:\(id)") { settings in settings.hideWords = ["x"] }
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     #expect(alice.subscriptions[id]?.url == address)
     #expect(alice.entries.count == 2)
@@ -61,7 +61,7 @@ struct SyncEngineTests {
   func remoteMarkArrives() async throws {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     let (id, stored) = try #require(alice.entries.first)
     let commits = alice.commits
@@ -83,12 +83,12 @@ struct SyncEngineTests {
   func caughtUpFromServer() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     engine.signOut()
     await settle()
     alice.cacheFirst = true
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     #expect(!engine.ui.value.report.caughtUp)
     alice.answerFromServer()
@@ -100,7 +100,7 @@ struct SyncEngineTests {
   func localChangesSent() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     reader.toggleStar(reader.entries[0].id)
     await settle()
@@ -116,14 +116,14 @@ struct SyncEngineTests {
   func newDeviceTakesAccount() async {
     let firstEngine = engine()
     reader.addFeed(address, items: ["one"])
-    firstEngine.signIn()
+    firstEngine.signIn(with: .google)
     await settle()
     firstEngine.signOut()
     await settle()
     let second = TestReader()
     let secondEngine = engine(
       second, accounts: ["alice": alice], preferences: MemorySyncPreferences())
-    secondEngine.signIn()
+    secondEngine.signIn(with: .google)
     await settle()
     #expect(second.feeds.map(\.url) == [address])
     #expect(second.entries.count == 1)
@@ -135,12 +135,12 @@ struct SyncEngineTests {
   func otherAccountWaits() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     engine.signOut()
     await settle()
     auth.nextUid = "bob"
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     #expect(engine.ui.value.report.status == .waiting)
     #expect(bob.subscriptions.isEmpty)
@@ -155,7 +155,7 @@ struct SyncEngineTests {
   func deleteAccount() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     engine.deleteAccount()
     await settle()
@@ -171,7 +171,7 @@ struct SyncEngineTests {
   func earlyChangeSent() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     // the app starts again, still signed in: the reader loads before sync is ready
     let restarted = TestReader(loading: reader)
@@ -185,7 +185,7 @@ struct SyncEngineTests {
   func deleteFailsBeforeEmptying() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     alice.deleteDataFails = true
     engine.deleteAccount()
@@ -202,7 +202,7 @@ struct SyncEngineTests {
   func deleteFailsAfterEmptying() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     auth.deleteFails = true
     engine.deleteAccount()
@@ -219,12 +219,14 @@ struct SyncEngineTests {
   func chooserClosed() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     auth.chooserClosed = true
     engine.deleteAccount()
     await settle()
-    #expect(engine.ui.value.deleteFailed)
+    #expect(!engine.ui.value.deleteFailed)
+    #expect(!engine.ui.value.deleting)
+    #expect(!auth.deleted)
     #expect(alice.subscriptions.count == 1)
     #expect(alice.entries.count == 1)
     reader.toggleStar(reader.entries[0].id)
@@ -237,7 +239,7 @@ struct SyncEngineTests {
   func failedWriteRetried() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     alice.failingCommits = 1
     reader.toggleStar(reader.entries[0].id)
@@ -253,7 +255,7 @@ struct SyncEngineTests {
   func entriesStayUntilUnsubscribeWritten() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     alice.failingCommits = 1
     reader.removeFeed(feedId(address))
@@ -265,11 +267,181 @@ struct SyncEngineTests {
     #expect(alice.entries.isEmpty)
   }
 
+  @Test("an Apple account with no email or name counts as signed in and syncs")
+  func appleWithoutEmail() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    auth.nextEmail = ""
+    engine.signIn(with: .apple)
+    await settle()
+    #expect(engine.ui.value.signedIn)
+    #expect(engine.ui.value.report.signedIn)
+    #expect(engine.ui.value.report.email == "")
+    #expect(engine.ui.value.report.providers == [.apple])
+    #expect(alice.entries.count == 1)
+  }
+
+  @Test("a closed sign-in is no problem, and one whose email is taken says so")
+  func signInEnds() async {
+    let engine = engine()
+    auth.signInEnds = .closed
+    engine.signIn(with: .apple)
+    await settle()
+    #expect(engine.ui.value.signInProblem == nil)
+    auth.signInEnds = .emailInUse
+    engine.signIn(with: .google)
+    await settle()
+    #expect(engine.ui.value.signInProblem == .emailInUse)
+    #expect(!engine.ui.value.signedIn)
+  }
+
+  @Test("connecting the other sign-in keeps the account and its data")
+  func connectKeepsAccount() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .google)
+    await settle()
+    engine.connect(.apple)
+    await settle()
+    #expect(engine.ui.value.report.providers == [.google, .apple])
+    #expect(engine.ui.value.connectProblem == nil)
+    #expect(!engine.ui.value.connecting)
+    #expect(auth.state.value.uid == "alice")
+    #expect(alice.entries.count == 1)
+  }
+
+  @Test("a sign-in of another account is not connected, and nothing changes in either")
+  func connectInUse() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .google)
+    await settle()
+    auth.connectEnds = .inUse
+    engine.connect(.apple)
+    await settle()
+    #expect(engine.ui.value.connectProblem == .inUse)
+    #expect(auth.state.value.uid == "alice")
+    #expect(engine.ui.value.report.providers == [.google])
+    #expect(alice.entries.count == 1)
+    #expect(bob.entries.isEmpty)
+    // opening the account again starts clean
+    engine.refreshAccount()
+    await settle()
+    #expect(engine.ui.value.connectProblem == nil)
+  }
+
+  @Test("closing the connecting sign-in is no problem, and a failed one says so")
+  func connectClosedOrFailed() async {
+    let engine = engine()
+    engine.signIn(with: .google)
+    await settle()
+    auth.connectEnds = .closed
+    engine.connect(.apple)
+    await settle()
+    #expect(engine.ui.value.connectProblem == nil)
+    auth.connectFails = true
+    engine.connect(.apple)
+    await settle()
+    #expect(engine.ui.value.connectProblem == .failed)
+    #expect(!engine.ui.value.connecting)
+  }
+
+  @Test("deleting with Apple connected confirms with Apple and revokes it before deleting")
+  func deleteRevokesApple() async {
+    let engine = engine()
+    engine.signIn(with: .google)
+    await settle()
+    // connected on another device since
+    auth.connectedElsewhere = [.apple]
+    alice.onEmpty = { [auth] in auth.steps.append("empty") }
+    engine.deleteAccount()
+    await settle()
+    #expect(auth.steps == ["confirm apple.com", "revoke", "empty", "delete"])
+    #expect(!engine.ui.value.appleStillListed)
+    #expect(!engine.ui.value.signedIn)
+  }
+
+  @Test("a deletion too long after confirming signs in again and revokes that Apple sign-in too")
+  func deleteConfirmsTwice() async {
+    let engine = engine()
+    engine.signIn(with: .apple)
+    await settle()
+    auth.tooOld = true
+    engine.deleteAccount()
+    await settle()
+    #expect(
+      auth.steps == [
+        "confirm apple.com", "revoke", "delete", "confirm apple.com", "revoke", "delete",
+      ])
+    #expect(auth.deleted)
+    #expect(!engine.ui.value.deleteFailed)
+    #expect(!engine.ui.value.signedIn)
+  }
+
+  @Test("a deletion whose second sign-in is closed fails, said signed out without Apple's notice")
+  func deleteSecondConfirmationClosed() async {
+    let engine = engine()
+    engine.signIn(with: .apple)
+    await settle()
+    auth.tooOld = true
+    auth.secondChooserClosed = true
+    auth.revokeFails = true
+    engine.deleteAccount()
+    await settle()
+    #expect(!auth.deleted)
+    #expect(engine.ui.value.deleteFailed)
+    #expect(!engine.ui.value.appleStillListed)
+    #expect(!engine.ui.value.signedIn)
+    // the account still exists, so this device stays its own
+    #expect(syncPreferences.get(accountKey) == "alice")
+    // the next sign-in clears it
+    engine.signIn(with: .apple)
+    await settle()
+    #expect(!engine.ui.value.deleteFailed)
+  }
+
+  @Test("a sign-in whose email is another account's is told apart from one in use")
+  func connectEmailInUse() async {
+    let engine = engine()
+    engine.signIn(with: .google)
+    await settle()
+    auth.connectEnds = .emailInUse
+    engine.connect(.apple)
+    await settle()
+    #expect(engine.ui.value.connectProblem == .emailInUse)
+  }
+
+  @Test("deleting a Google account asks Apple for nothing")
+  func deleteGoogleOnly() async {
+    let engine = engine()
+    engine.signIn(with: .google)
+    await settle()
+    engine.deleteAccount()
+    await settle()
+    #expect(auth.steps == ["confirm google.com", "delete"])
+  }
+
+  @Test("an account is deleted even when Apple cannot be revoked, and that is said")
+  func revokeFails() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .apple)
+    await settle()
+    auth.revokeFails = true
+    engine.deleteAccount()
+    await settle()
+    #expect(auth.deleted)
+    #expect(alice.entries.isEmpty)
+    #expect(engine.ui.value.appleStillListed)
+    #expect(!engine.ui.value.deleteFailed)
+    #expect(!engine.ui.value.signedIn)
+  }
+
   @Test("signing out right after a change still sends it")
   func signOutSendsChange() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     reader.toggleStar(reader.entries[0].id)
     engine.signOut()
@@ -282,7 +454,7 @@ struct SyncEngineTests {
   func leavingSendsChange() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     reader.toggleStar(reader.entries[0].id)
     await engine.flushAndWait()
@@ -292,7 +464,7 @@ struct SyncEngineTests {
   @Test("feeds, entries and settings too long for the account stay on this device")
   func tooLongStaysHere() async throws {
     let engine = engine()
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     let longUrl = "https://a.example/" + String(repeating: "x", count: 9000)
     let feed = Feed(
@@ -318,7 +490,7 @@ struct SyncEngineTests {
   func ownNameKeptHere() async throws {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     let id = feedId(address)
     let before = try #require(reader.feeds.first)
@@ -336,7 +508,7 @@ struct SyncEngineTests {
   func retentionStamped() async {
     let engine = engine()
     reader.addFeed(address, items: ["one", "two"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     let starred = reader.entries[0]
     reader.toggleStar(starred.id)
@@ -364,7 +536,7 @@ struct SyncEngineTests {
   func starringClearsExpiry() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     engine.setRetention(90)
     await settle()
@@ -382,7 +554,7 @@ struct SyncEngineTests {
   @Test("a newer retention from another device is taken up, and uploads follow it")
   func remoteRetentionTaken() async {
     let engine = engine()
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     alice.chooseElsewhere(AccountDocument(retentionDays: 365, updatedAt: 5, stampedDays: 365))
     await settle()
@@ -400,7 +572,7 @@ struct SyncEngineTests {
   @Test("an older retention in the account is replaced by this device's")
   func olderRemoteRetentionReplaced() async {
     let engine = engine()
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     engine.setRetention(30)
     await settle()
@@ -416,11 +588,11 @@ struct SyncEngineTests {
   private func lookupsAfterOpening(age: Int64) async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     engine.signOut()
     await settle()
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     alice.bodies = [:]
     alice.bodyLookups = 0
@@ -447,7 +619,7 @@ struct SyncEngineTests {
   func restampResumes() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     alice.failingExpiryPages = 1
     engine.setRetention(30)
@@ -459,7 +631,7 @@ struct SyncEngineTests {
       parseState(syncPreferences.get(stateKey("alice"))).restamp
         == Restamp(retentionDays: 30, chosenAt: chosen, after: ""))
     #expect(alice.entries.values.allSatisfy { stored in stored.document.expireAt == nil })
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     let entry = reader.entries[0]
     #expect(alice.entries[entry.id]?.document.expireAt == entry.addedAt + 30 * day)
@@ -470,7 +642,7 @@ struct SyncEngineTests {
   func unfinishedPassFinished() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     #expect(alice.expiryWrites == 0)
     // another device chose 90 days and stopped before stamping this entry
@@ -486,7 +658,7 @@ struct SyncEngineTests {
   func stalePassDropped() async throws {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     alice.failingExpiryPages = 1
     engine.setRetention(30)
@@ -502,7 +674,7 @@ struct SyncEngineTests {
       retentionDays: 0, updatedAt: chosen.updatedAt + 1, stampedDays: 0)
     // the choice arrives while the pass reads its first page
     alice.expiryPageTurns = 100
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     #expect(alice.entries.values.allSatisfy { stored in stored.document.expireAt == nil })
     #expect(engine.ui.value.report.retention == nil)
@@ -513,7 +685,7 @@ struct SyncEngineTests {
   func staleStampPutRight() async throws {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     alice.failingExpiryPages = 1
     engine.setRetention(30)
@@ -528,7 +700,7 @@ struct SyncEngineTests {
     let chosen = try #require(alice.account)
     alice.account = AccountDocument(
       retentionDays: 0, updatedAt: chosen.updatedAt + 1, stampedDays: 0)
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     #expect(alice.entries[id]?.document.expireAt == nil)
   }
@@ -537,7 +709,7 @@ struct SyncEngineTests {
   func pageOfOldChoiceNotWritten() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     let alice = alice
     alice.onExpiryPage = {
@@ -560,7 +732,7 @@ struct SyncEngineTests {
   @Test("a choice taken back before its pass ended is still due for every device")
   func choiceTakenBack() async {
     let engine = engine()
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     alice.failingExpiryPages = 2
     engine.setRetention(30)
@@ -578,7 +750,7 @@ struct SyncEngineTests {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
     alice.account = AccountDocument(retentionDays: 30, updatedAt: 5, stampedDays: 30)
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     #expect(alice.expiryWrites == 0)
   }
@@ -587,7 +759,7 @@ struct SyncEngineTests {
   func signOutSendsFailedChange() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     alice.failingCommits = 1
     reader.toggleStar(reader.entries[0].id)
@@ -601,7 +773,7 @@ struct SyncEngineTests {
   @Test("entries found here are uploaded again after a failed try")
   func foundEntriesRetried() async {
     let engine = engine()
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     alice.failingCommits = 1
     reader.addFeed(address, items: ["one"])
@@ -612,7 +784,7 @@ struct SyncEngineTests {
   @Test("a listener that fails and comes back leaves no error behind")
   func listenerComesBack() async {
     let engine = engine()
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     alice.breakSettingsListener()
     await clock.runCurrent()
@@ -624,7 +796,7 @@ struct SyncEngineTests {
   @Test("in the background only changes are sent, until the app is on screen")
   func backgroundSendsOnly() async {
     let engine = engine(inBackground: true)
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     reader.addFeed(address, items: ["one"])
     await settle()
@@ -641,7 +813,7 @@ struct SyncEngineTests {
   func refusedWriteDropped() async {
     let engine = engine()
     reader.addFeed(address, items: ["one", "two"])
-    engine.signIn()
+    engine.signIn(with: .google)
     await settle()
     let refused = reader.entries[0]
     let kept = reader.entries[1]

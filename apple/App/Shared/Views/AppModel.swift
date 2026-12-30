@@ -291,20 +291,11 @@ final class AppModel {
     preferences.readingFont = font
   }
 
-  /// The sync row: sign in, or show the account when signed in.
-  func syncClicked() {
-    if syncUi.signedIn || !signInAvailable {
-      show(.account)
-    } else {
-      signIn()
-    }
-  }
-
-  /// Sign in with Google and start syncing.
-  func signIn() {
+  /// Sign in with `provider` and start syncing.
+  func signIn(with provider: AccountProvider) {
     if let syncEngine {
       accountAwaited = true
-      syncEngine.signIn()
+      syncEngine.signIn(with: provider)
     } else {
       show(.account)
     }

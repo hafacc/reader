@@ -2,11 +2,13 @@
   import { onMount } from "svelte";
   import { fade } from "svelte/transition";
   import { AccountDeletion } from "#lib/account-deletion.svelte.ts";
-  import GoogleMark from "#lib/components/google-mark.svelte";
+  import AppleListed from "#lib/components/apple-listed.svelte";
   import Logo from "#lib/components/logo.svelte";
   import PageHead from "#lib/components/page-head.svelte";
+  import ProviderButton from "#lib/components/provider-button.svelte";
   import { firebaseConfig } from "#lib/config.ts";
   import { copy } from "#lib/copy.ts";
+  import { ACCOUNT_PROVIDERS } from "#lib/sync/accounts.ts";
 
   const deletion = new AccountDeletion(async () => {
     const { deletionBackend } = await import("#lib/sync/firebase.ts");
@@ -39,8 +41,14 @@
     <!-- nothing until the page knows who is signed in -->
   {:else if deletion.stage === "deleted"}
     <div class="col-start-1 row-start-1" in:fade={shift}>
-      <p role="status">{copy.deleteDone}</p>
-      {@render android()}
+      <p role="status">
+        {#if deletion.appleListed}
+          <AppleListed />
+        {:else}
+          {copy.deleteDone}
+        {/if}
+      </p>
+      {@render inApps()}
     </div>
   {:else if deletion.view === "loading"}
     <div
@@ -54,8 +62,14 @@
   {:else if deletion.view === "signedIn"}
     <div class="col-start-1 row-start-1" in:fade={shift}>
       <p>
-        {copy.deleteSignedInAs}
-        <strong class="block [overflow-wrap:anywhere]">{deletion.email}</strong>
+        {#if deletion.account}
+          {copy.syncSignedInAs}
+          <strong class="block [overflow-wrap:anywhere]"
+            >{deletion.account}</strong
+          >
+        {:else}
+          <strong>{copy.syncSignedInApple}</strong>
+        {/if}
       </p>
       <p class="not-prose -mt-3 mb-5">
         <button
@@ -69,12 +83,9 @@
       </p>
       <p>{copy.deleteExplain}</p>
       {#if deletion.stage === "failed"}
-        <p
-          class="not-prose border-danger/40 bg-danger/10 text-danger my-5 rounded-lg border px-4 py-3 text-sm"
-          role="alert"
-        >
-          {copy.deleteFailedPage}
-        </p>
+        {@render failed()}
+      {:else if deletion.confirmBlocked}
+        <p class="text-muted text-sm" role="alert">{copy.syncPopupBlocked}</p>
       {/if}
       <div class="not-prose mt-6">
         <button
@@ -86,33 +97,44 @@
           {copy.deleteEverything}
         </button>
       </div>
-      {@render android()}
+      {@render inApps()}
     </div>
   {:else}
     <div class="col-start-1 row-start-1" in:fade={shift}>
+      {#if deletion.stage === "failed"}
+        {@render failed()}
+      {/if}
       <p>{copy.deleteSignInLine}</p>
-      <div class="not-prose mt-6">
-        <button
-          type="button"
-          class="{button} border border-line bg-panel text-ink hover:bg-side"
-          onpointerenter={() => deletion.preload()}
-          onfocus={() => deletion.preload()}
-          onclick={() => deletion.signIn()}
-        >
-          <GoogleMark />
-          {copy.deleteContinueGoogle}
-        </button>
+      <div class="not-prose mt-6 flex flex-col gap-3">
+        {#each ACCOUNT_PROVIDERS as provider (provider)}
+          <ProviderButton
+            {provider}
+            onpreload={() => deletion.preload()}
+            onpress={() => deletion.signIn(provider)}
+          />
+        {/each}
       </div>
       {#if deletion.signInProblem === "blocked"}
         <p class="text-muted text-sm" role="alert">{copy.syncPopupBlocked}</p>
+      {:else if deletion.signInProblem === "email-in-use"}
+        <p class="text-muted text-sm" role="alert">{copy.deleteEmailInUse}</p>
       {:else if deletion.signInProblem === "failed"}
         <p class="text-muted text-sm" role="alert">{copy.syncSignInFailed}</p>
       {/if}
-      {@render android()}
+      {@render inApps()}
     </div>
   {/if}
 </div>
 
-{#snippet android()}
-  <p class="text-muted mt-8 text-sm">{copy.deleteAndroid}</p>
+{#snippet inApps()}
+  <p class="text-muted mt-8 text-sm">{copy.deleteInApps}</p>
+{/snippet}
+
+{#snippet failed()}
+  <p
+    class="not-prose border-danger/40 bg-danger/10 text-danger my-5 rounded-lg border px-4 py-3 text-sm"
+    role="alert"
+  >
+    {copy.deleteFailedPage}
+  </p>
 {/snippet}

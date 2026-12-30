@@ -2,15 +2,12 @@ package cc.hafa.reader.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,23 +15,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,12 +58,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.ui.text.style.TextDecoration
 import cc.hafa.reader.R
 import cc.hafa.reader.core.FeedHit
 import cc.hafa.reader.core.FeedProblem
@@ -77,14 +72,15 @@ import cc.hafa.reader.core.buildOpml
 import cc.hafa.reader.core.faviconFor
 import cc.hafa.reader.core.hasScheme
 import cc.hafa.reader.core.opmlFeedsOf
+import cc.hafa.reader.core.sync.AccountProvider
 import cc.hafa.reader.core.sync.SyncStatus
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.text.NumberFormat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val SPACE_PATTERN = Regex("\\s")
 private const val OPML_TYPE = "text/x-opml"
@@ -147,7 +143,7 @@ fun FirstFeedScreen(snapshot: Snapshot, viewModel: ReaderViewModel, onMenu: () -
         val sync by viewModel.syncUi.collectAsStateWithLifecycle()
         val report = sync.report
         // signed in with the account's feeds still on their way: they arrive here rather than a prompt to add one
-        val arriving = report.email.isNotEmpty() && !report.feedsKnown &&
+        val arriving = report.signedIn && !report.feedsKnown &&
             report.status in setOf(SyncStatus.Connecting, SyncStatus.Syncing, SyncStatus.Synced)
         Column(
             Modifier.scrollingScreen(padding, margin = 24.dp),
@@ -278,7 +274,7 @@ private fun AddFeedForm(snapshot: Snapshot, viewModel: ReaderViewModel, first: B
             }
         }
         if (offerSignIn) {
-            SignInPrompt(viewModel::syncClicked)
+            SignInPrompt(viewModel::signIn)
         }
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val problem = (fieldMessage as? FieldMessage.Problem)?.problem
@@ -393,7 +389,7 @@ private fun AddFeedForm(snapshot: Snapshot, viewModel: ReaderViewModel, first: B
 
 /** For someone who already uses the reader elsewhere: signing in brings their feeds. */
 @Composable
-private fun SignInPrompt(onSignIn: () -> Unit) {
+private fun SignInPrompt(onSignIn: (AccountProvider) -> Unit) {
     val colors = ReaderTheme.colors
     Column(
         Modifier
@@ -404,17 +400,9 @@ private fun SignInPrompt(onSignIn: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(stringResource(R.string.first_sign_in_line), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 24.sp, color = colors.text)
-        OutlinedButton(
-            onClick = onSignIn,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, colors.accent),
-            colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.page, contentColor = colors.accent),
-            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-        ) {
-            Icon(Icons.AutoMirrored.Outlined.Login, null, modifier = Modifier.size(ButtonDefaults.IconSize))
-            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-            Text(stringResource(R.string.first_sign_in), fontWeight = FontWeight.SemiBold)
+        Text(stringResource(R.string.first_sign_in), fontSize = 14.sp, lineHeight = 20.sp, color = colors.text)
+        for (provider in AccountProvider.entries) {
+            ProviderButton(provider, onClick = { onSignIn(provider) })
         }
     }
 }
