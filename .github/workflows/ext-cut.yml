@@ -20,6 +20,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # build.yml asks for it; unused here
+      checks: read # likewise
 
   cut:
     needs: gate

@@ -11,6 +11,7 @@ App/Resources/   Asset catalog (icon, colors) and privacy manifest
 Config/          Info.plist, xcconfigs (version, signing), icon script
 ReaderCore/      Swift package: ports of Android's :core, tested against ../shared/fixtures
 ReaderTests/     The app's own tests, run inside it
+ci_scripts/      Run by Xcode Cloud: checks that Reader.xcodeproj matches project.yml
 project.yml      xcodegen spec → Reader.xcodeproj (committed)
 ```
 
@@ -29,10 +30,11 @@ Needs Xcode 26.2 or later and `xcodegen` (`brew install xcodegen`).
 cd apple
 # after adding, moving or deleting files, or editing project.yml
 xcodegen generate --use-cache
-# build and test the app (ReaderTests), or open Reader.xcodeproj and run the Reader scheme
+# build the app and run every test (ReaderTests and ReaderCore's), or open Reader.xcodeproj and
+# run the Reader scheme
 xcodebuild -project Reader.xcodeproj -scheme Reader \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro' test
-# ReaderCore's tests
+# ReaderCore's tests alone, on the Mac: quicker, no simulator
 (cd ReaderCore && swift test)
 # lint, strict; `swift format --in-place --recursive` with the same paths formats
 swift format lint --recursive --strict App ReaderTests ReaderCore/Sources ReaderCore/Tests \
@@ -69,12 +71,43 @@ Sign-in is Google's page in the system's sign-in sheet (the code flow with PKCE 
 client, ending at its reversed client id), whose id token signs in to Firebase. It needs no
 Google SDK and no server.
 
+## Tests in CI (Xcode Cloud)
+
+An Xcode Cloud workflow named `tests` runs the Reader scheme's tests (ReaderTests and the three
+ReaderCore test targets) in one iPhone simulator, after `ci_scripts/ci_post_clone.sh` has checked
+that `Reader.xcodeproj` is what `project.yml` generates. `.github/workflows/apple.yml` lints the
+Swift code on Linux, then waits for that result; `build` runs it on pull requests and main, and
+`ios-cut` before a release.
+
+Xcode Cloud builds with the repo, then runs the tests on a machine without it, so tests read
+`shared/fixtures` and `shared/policy` from the test bundle: links beside ReaderCoreTests point at
+them and the build copies what they point to.
+
+The workflow starts only on changes to the folders below, to save compute hours (25 a month for
+all the team's apps). When a commit changes none of them, `apple.yml` takes the result of the
+newest tested commit whose files there are the same. Its `paths` must stay within the workflow's
+folders, or it waits for a build that never starts. If it reports that Xcode Cloud never tested a
+commit, start `tests` by hand in App Store Connect and re-run the job.
+
+Set up once, as a new workflow in the app's Xcode Cloud tab in App Store Connect:
+
+- General: name `tests`, exactly; `apple.yml` and `ci_post_clone.sh` look for it.
+- Environment: the latest released Xcode; Clean off.
+- Start conditions, both with Files and Folders set to Custom Conditions, Start a Build, Any File in
+  `apple`, `shared/fixtures`, `shared/policy` and `android/app/src/main/res/font`:
+  - Branch Changes: custom branch `main`, Auto-cancel Builds off, so each commit gets a result.
+  - Pull Request Changes: any source branch, any target branch, Auto-cancel Builds on.
+- Start condition: Manual Start, for any branch and any pull request.
+- Action: Test, platform iOS, scheme `Reader`, Required To Pass, Use Scheme Settings, and one
+  destination, the newest iPhone on the latest iOS.
+- No post-actions.
+
 ## Releases (Xcode Cloud)
 
-The `ios-cut` workflow (or `cut` with its iOS box) tests the app, bumps `MARKETING_VERSION` in
-`Config/Versions.xcconfig`, and pushes the bump with an `ios-v*` tag. Xcode Cloud archives the tag
-and uploads it to TestFlight, supplying the build number; submitting for review is done in App
-Store Connect. The workflow fails if Xcode Cloud doesn't start on the tag.
+The `ios-cut` workflow (or `cut` with its iOS box) waits for the tests of main's tip, bumps
+`MARKETING_VERSION` in `Config/Versions.xcconfig`, and pushes the bump with an `ios-v*` tag. Xcode
+Cloud archives the tag and uploads it to TestFlight, supplying the build number; submitting for
+review is done in App Store Connect. The workflow fails if Xcode Cloud doesn't start archiving the tag.
 
 Set up once, by hand:
 
@@ -88,4 +121,4 @@ Set up once, by hand:
 3. Commit the `Reader.xcodeproj/xcshareddata/xcodecloud/manifest.json` Xcode writes.
 
 Regenerate and commit `Reader.xcodeproj` after every `project.yml` change: Xcode Cloud builds the
-committed project, and CI (`.github/workflows/apple.yml`) fails when it is out of date.
+committed project, and its `tests` workflow fails when it is out of date.

@@ -2,8 +2,8 @@
 import PackageDescription
 
 // The iOS app's rules, ported from Android's `:core` (itself a port of `../../shared/src` and the
-// web's sync), tested against `../../shared/fixtures` in place. Three modules, so each layer builds
-// and tests on its own:
+// web's sync), tested against `../../shared/fixtures`. Three modules, so each layer builds and tests
+// on its own:
 // - ReaderCore: feeds, dates, pictures, filters, sections, the schedule, fetching and discovery.
 // - ReaderSync: the account's documents, merge rule and sync steps, behind protocols tests fake.
 // - ReaderState: the reader's state rules (`ReaderModel`), which use both.
@@ -21,7 +21,10 @@ let package = Package(
     .target(name: "ReaderCore", dependencies: ["SwiftSoup"]),
     .target(name: "ReaderSync", dependencies: ["ReaderCore"]),
     .target(name: "ReaderState", dependencies: ["ReaderCore", "ReaderSync"]),
-    .testTarget(name: "ReaderCoreTests", dependencies: ["ReaderCore"]),
+    .testTarget(
+      name: "ReaderCoreTests", dependencies: ["ReaderCore"],
+      // links into the repo's shared/, whose files the build copies into the test bundle
+      resources: [.copy("fixtures"), .copy("policy")]),
     .testTarget(name: "ReaderSyncTests", dependencies: ["ReaderCore", "ReaderSync"]),
     .testTarget(
       name: "ReaderStateTests", dependencies: ["ReaderCore", "ReaderSync", "ReaderState"]),

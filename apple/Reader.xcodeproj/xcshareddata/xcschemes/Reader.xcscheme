@@ -50,6 +50,39 @@
                ReferencedContainer = "container:Reader.xcodeproj">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "ReaderCoreTests"
+               BuildableName = "ReaderCoreTests"
+               BlueprintName = "ReaderCoreTests"
+               ReferencedContainer = "container:ReaderCore">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "ReaderSyncTests"
+               BuildableName = "ReaderSyncTests"
+               BlueprintName = "ReaderSyncTests"
+               ReferencedContainer = "container:ReaderCore">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "ReaderStateTests"
+               BuildableName = "ReaderStateTests"
+               BlueprintName = "ReaderStateTests"
+               ReferencedContainer = "container:ReaderCore">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
       <CommandLineArguments>
       </CommandLineArguments>

@@ -35,6 +35,7 @@ jobs:
       contents: write # push the bump + tag
       actions: write # start the publish
       pull-requests: read # build.yml asks for it; unused here
+      checks: read # likewise
 
   ios:
     # after android, which moves main: run together, whichever pushed second was refused. ios-cut
@@ -46,7 +47,7 @@ jobs:
       bump: ${{ inputs.bump }}
     permissions:
       contents: write # push the bump + tag
-      checks: read # see that Xcode Cloud started
+      checks: read # see Xcode Cloud's test result, and that it started on the tag
 
   web:
     if: inputs.web

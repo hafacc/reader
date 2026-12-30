@@ -1,5 +1,6 @@
 # Xcode project spec (generated with `xcodegen generate --use-cache`; commit Reader.xcodeproj with
-# it, since Xcode Cloud builds the committed project).
+# it, since Xcode Cloud builds the committed project). Test targets listed in the scheme are the
+# ones Xcode Cloud runs.
 #
 # One app target, Reader, built for iPhone only for now. App/Shared compiles for every destination,
 # App/iOS only for iOS, so a macOS or iPad destination can be added later.
@@ -103,5 +104,8 @@ schemes:
       config: Debug
       targets:
         - ReaderTests
+        - package: ReaderCore/ReaderCoreTests
+        - package: ReaderCore/ReaderSyncTests
+        - package: ReaderCore/ReaderStateTests
     archive:
       config: Release

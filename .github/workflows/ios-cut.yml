@@ -27,6 +27,7 @@ jobs:
       ref: main # its tip now, so a cut that waited its turn tests the cuts before it
     permissions:
       contents: read
+      checks: read # see Xcode Cloud's test result
 
   cut:
     needs: test
@@ -75,12 +76,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           tag: ${{ steps.bump.outputs.tag }}
         # Xcode Cloud puts a check on a tag's commit when it starts on it; a tag it never saw gets
-        # none. Waiting here also keeps the next cut's tag minutes after this one: of two tags
+        # none. Only the archive's check counts: the push to main starts the `tests` workflow on the
+        # same commit. Waiting here also keeps the next cut's tag minutes after this one: of two tags
         # pushed in the same second, Xcode Cloud builds only the last
         run: |
           for _ in $(seq 20); do
             started=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag/check-runs" \
-              --jq '[.check_runs[] | select(.app.name == "Xcode Cloud")] | length')
+              --jq '[.check_runs[] | select(.app.name == "Xcode Cloud" and (.name | endswith("| Archive - iOS")))] | length')
             if [ "$started" -gt 0 ]; then
               exit 0
             fi
