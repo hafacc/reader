@@ -897,26 +897,29 @@ class ReaderModel(
 
     /**
      * Check feeds now whatever their schedule says. With no ids, every feed.
-     * Requests are still conditional, so unchanged feeds cost little. Read
-     * articles kept in the list go at once; then the list holds still (see
-     * [ReaderState.frozenList]) until the last refresh under way ends, when
-     * the lists take in everything that arrived and drop read articles, the
-     * sidebar order is worked out again and the list goes back to its top.
+     * Requests are still conditional, so unchanged feeds cost little. The
+     * list keeps the rows it shows, read ones included (see
+     * [ReaderState.frozenList]), until the last refresh under way ends, when
+     * in one change the lists take in everything that arrived and drop read
+     * articles and held topics, the sidebar order is worked out again and the
+     * list goes back to its top.
      * What the checks it did not wait for bring after that, even into an
      * empty list, waits for the list to be next settled.
      */
     suspend fun refresh(feedIds: List<String> = emptyList()) {
         load()
-        // Read articles kept in the list and held topics go as the refresh starts, so the list clears at once.
+        // Held before the article below closes, so its row stays too.
         update { current ->
-            current.copy(refreshCount = current.refreshCount + 1, pinned = emptySet(), heldTopics = emptyMap())
+            current.copy(
+                refreshCount = current.refreshCount + 1,
+                frozenList = current.frozenList
+                    ?: FrozenList(viewKey(current.selection), viewOf(current).visible.map { entry -> entry.id }),
+            )
         }
         val open = state.value
         if (open.unreadOnly && open.selection != Selection.Starred && entryById(open.currentId)?.read == true) {
             close()
         }
-        val frozen = FrozenList(viewKey(state.value.selection), view().visible.map { entry -> entry.id })
-        update { current -> if (current.frozenList == null) current.copy(frozenList = frozen) else current }
         if (state.value.feeds.any { feed -> isPlainHttp(feed.url) && feed.id !in httpTried }) {
             scope.launch { upgradeHttpFeeds() }
         }
@@ -939,6 +942,7 @@ class ReaderModel(
                             refreshCount = 0,
                             // the list goes back to its top, so read articles go with what it held
                             pinned = emptySet(),
+                            heldTopics = emptyMap(),
                             frozenList = null,
                             refreshesEnded = current.refreshesEnded + 1,
                         )

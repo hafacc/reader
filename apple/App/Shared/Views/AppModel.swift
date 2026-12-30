@@ -269,18 +269,20 @@ final class AppModel {
     }
   }
 
-  /// Check the feeds of the view on show.
+  /// Check the feeds of the view on show; ends once the list shows what came.
   func refreshView() async {
     refreshesStarted += 1
     defer { refreshesStarted -= 1 }
     try? await model.refreshView()
+    await model.awaitSnapshot()
   }
 
-  /// Check every feed.
+  /// Check every feed; ends once the lists show what came.
   func refreshAll() async {
     refreshesStarted += 1
     defer { refreshesStarted -= 1 }
     try? await model.refresh()
+    await model.awaitSnapshot()
   }
 
   /// Choose the reading font, and remember it.

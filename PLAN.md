@@ -502,12 +502,12 @@ and says nothing. Web with the extension closed gets nothing until a device open
   there is no Refresh button in the bars. Opening
   the app checks every feed, those past due first, behind the loading screen
   and then in the background: nothing turns, the logo does not pulse, the
-  list keeps its rows and Refresh stays usable. A
-  refresh drops the read articles
-  kept in the list as soon as it starts; then the list holds still until it
-  ends, whatever arrives or changes (checks, the account's changes, its
+  list keeps its rows and Refresh stays usable. While a
+  refresh runs the list keeps exactly the rows it shows, read ones included,
+  whatever arrives or changes (checks, the account's changes, its
   settings): no row appears, moves or goes. When the last refresh under way
-  ends, the lists take in everything at once and the list goes back to its
+  ends, read articles go, the lists take in everything in the same step, so an
+  empty list never shows in between, and the list goes back to its
   top. Changing view or unread only lets the list go at once. On a phone the
   list shows a turning marker until it ends, at the top, or at the end for a refresh
   asked for by a pull past the end. Only a refresh the person asks for shows: an import's
@@ -608,8 +608,8 @@ and says nothing. Web with the extension closed gets nothing until a device open
   sidebar does not list (nothing unread under unread only) stays out when its
   articles arrive, and an article read on another device stays listed until
   the view changes, as one read here does; read articles go when the loading
-  screen lets the person in and when a refresh ends, before the list is seen
-  again. An empty list
+  screen lets the person in, before the list is seen, and when a refresh ends,
+  in the same step as what it brought comes in. An empty list
   waits like any other, so it never opens empty and then fills: what arrives shows
   after the next refresh, or when the view changes. So does what a refresh did not wait for
   (feeds left to the background, slow ones tried again), so nothing appears after the

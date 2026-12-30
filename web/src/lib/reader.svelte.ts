@@ -1496,10 +1496,10 @@ export class Reader {
 
   /**
    * Check feeds now whatever their schedule says. With no ids, every feed.
-   * Requests are still conditional, so unchanged feeds cost little. Read
-   * articles kept in the list go as it starts; then the list holds still
-   * (see `frozenList`) until the last refresh under way ends, when it takes
-   * in everything that arrived, drops read articles and goes back to its top.
+   * Requests are still conditional, so unchanged feeds cost little. The list
+   * keeps the rows it shows, read ones included (see `frozenList`), until the
+   * last refresh under way ends, when it takes in everything that arrived,
+   * drops read articles and held topics and goes back to its top.
    * What the checks it did not wait for bring after that, even into an empty
    * list, waits for the list to be next settled.
    */
@@ -1508,9 +1508,11 @@ export class Reader {
       logFailure(this.upgradeHttpFeeds());
       this.refreshCount += 1;
       this.refreshing = true;
-      // read articles kept in the list go as soon as a refresh is asked for
-      this.pinned = {};
-      this.heldTopics = {};
+      // held before the article below closes, so its row stays too
+      this.frozenList ??= {
+        key: viewKey(this.selection),
+        ids: this.visible.map((entry) => entry.id),
+      };
       const started = Date.now();
       try {
         if (
@@ -1520,10 +1522,6 @@ export class Reader {
         ) {
           await this.close();
         }
-        this.frozenList ??= {
-          key: viewKey(this.selection),
-          ids: this.visible.map((entry) => entry.id),
-        };
         await this.checkFeeds(feedIds);
       } finally {
         const remaining = MIN_REFRESH_MS - (Date.now() - started);
@@ -1535,6 +1533,7 @@ export class Reader {
         if (!this.refreshing) {
           this.frozenList = undefined;
           this.pinned = {};
+          this.heldTopics = {};
           this.settle();
           this.refreshesEnded += 1;
         }
