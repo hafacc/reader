@@ -11,7 +11,10 @@
   import { ACCOUNT_PROVIDERS } from "#lib/sync/accounts.ts";
 
   const deletion = new AccountDeletion(async () => {
-    const { deletionBackend } = await import("#lib/sync/firebase.ts");
+    const { deletionBackend, finishSignOut } = await import(
+      "#lib/sync/firebase.ts"
+    );
+    await finishSignOut(firebaseConfig);
     return deletionBackend(firebaseConfig);
   });
 
@@ -105,7 +108,7 @@
         {@render failed()}
       {/if}
       <p>{copy.deleteSignInLine}</p>
-      <div class="not-prose mt-6 flex flex-col gap-3">
+      <div class="not-prose mt-6 flex flex-wrap gap-x-2 gap-y-3">
         {#each ACCOUNT_PROVIDERS as provider (provider)}
           <ProviderButton
             {provider}

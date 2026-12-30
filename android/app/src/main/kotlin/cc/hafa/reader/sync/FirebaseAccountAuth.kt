@@ -2,10 +2,12 @@ package cc.hafa.reader.sync
 
 import android.app.Activity
 import android.content.Context
+import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.ClearCredentialException
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
 import cc.hafa.reader.core.sync.AccountAuth
@@ -204,7 +206,12 @@ class FirebaseAccountAuth(
     override suspend fun signOut() {
         appleToken = null
         auth.signOut()
-        CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+        try {
+            CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+        } catch (failure: ClearCredentialException) {
+            // signed out all the same; the chooser may only suggest the last account
+            Log.w("Reader", "could not clear the credential state", failure)
+        }
     }
 
     /** Sign in to the signed-in account again; Firebase refuses a different one. False when the person closes it. */

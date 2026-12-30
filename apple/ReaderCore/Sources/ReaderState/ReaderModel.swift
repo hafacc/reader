@@ -251,7 +251,15 @@ private final class ModelSyncHost: SyncHost {
   }
 
   func clear() async throws {
-    await model?.clearLocal()
+    try await model?.clearLocal()
+  }
+
+  func forgetRemovals() async {
+    await model?.forgetRemovals()
+  }
+
+  func renewFeeds(_ ids: Set<String>) async {
+    await model?.renewFeeds(ids)
   }
 }
 
@@ -331,11 +339,16 @@ public final class ReaderModel {
   @ObservationIgnored private var lastBusyReport = 0
   @ObservationIgnored private var queue: CheckQueue!
   @ObservationIgnored private let host = ModelSyncHost()
+  // Whether the stored data is to be removed before it is first read.
+  @ObservationIgnored private let clearFirst: Bool
+  // How many times everything here was removed, so work begun before can tell.
+  @ObservationIgnored private var clears = 0
 
   /// What sync reads and writes on this device; hand it to ``SyncEngine``.
   public var syncHost: any SyncHost { host }
 
-  /// A reader keeping its data in `store` and `preferences` and fetching with `fetcher`.
+  /// A reader keeping its data in `store` and `preferences` and fetching with `fetcher`;
+  /// `clearFirst` removes what is stored before anything is read, to finish a sign-out.
   public init(
     store: any ReaderStore,
     preferences: any ReaderPreferences,
@@ -343,6 +356,7 @@ public final class ReaderModel {
     clock: @escaping @Sendable () -> Int64 = systemNow,
     waits: any SyncClock = SystemSyncClock(),
     minRefreshMillis: Int64 = minRefreshMs,
+    clearFirst: Bool = false,
     onBackgroundWork: @escaping @MainActor () -> Void = {},
     savingData: @escaping @MainActor () -> Bool = { false },
     online: @escaping @MainActor () -> Bool = { true }
@@ -353,6 +367,7 @@ public final class ReaderModel {
     self.clock = clock
     self.waits = waits
     self.minRefreshMillis = minRefreshMillis
+    self.clearFirst = clearFirst
     self.onBackgroundWork = onBackgroundWork
     delayPending = preferences.delayPending
     self.savingData = savingData
@@ -479,6 +494,9 @@ public final class ReaderModel {
   }
 
   private func loadStored() async throws {
+    if clearFirst {
+      try await store.clear()
+    }
     let stored = try await store.loadFeeds()
     let feeds = stored.map(markedHttp)
     let remarked = zip(feeds, stored).filter { feed, before in feed != before }.map { feed, _ in
@@ -872,7 +890,8 @@ public final class ReaderModel {
     } else {
       let download = Task { @MainActor in
         let shared = await self.sync?.fetchBody(hash: entry.bodyHash) ?? ""
-        if !shared.isEmpty {
+        // its entry may have been removed meanwhile
+        if !shared.isEmpty && self.entryById(entryId) != nil {
           self.persist { [store = self.store] in
             try await store.putBody(entryId: entryId, html: shared)
           }
@@ -1238,6 +1257,9 @@ public final class ReaderModel {
   /// Check the feeds whose schedule says they are due, and those that may go along with them (see
   /// `wakeBatch`), through the same queue, and wait until they are saved; for a background refresh.
   public func refreshDue() async throws {
+    if clearFirst {
+      try await load()
+    }
     let now = clock()
     func batch(_ feeds: [Feed]) -> [Feed] {
       wakeBatch(feeds.filter { feed in !isPlainHttp(feed.url) }, nowMs: now) { feed in
@@ -1302,6 +1324,13 @@ public final class ReaderModel {
     await queue.awaitIdle()
   }
 
+  /// Throw when everything here was removed since there had been `count` removals.
+  private func checkNotCleared(since count: Int) throws {
+    if clears != count {
+      throw CancellationError()
+    }
+  }
+
   /// Subscribe to a feed by address. The address may also be a web page or a profile on a service
   /// with feeds; its feed is found and used. Throws ``FeedProblemError`` with the reason on
   /// failure.
@@ -1309,6 +1338,7 @@ public final class ReaderModel {
     try await load()
     update { current in current.adding = true }
     defer { update { current in current.adding = false } }
+    let clearsBefore = clears
     let start = normalizeUrl(input)
     if isPlainHttp(start) {
       throw FeedProblemError(.httpRefused)
@@ -1316,6 +1346,7 @@ public final class ReaderModel {
       throw FeedProblemError(.notWebAddress)
     }
     let found = try await discover(start)
+    try checkNotCleared(since: clearsBefore)
     let id = feedId(found.url)
     let addresses = [found.url]
     let existing = followed(state.feeds, id, addresses)
@@ -1336,6 +1367,7 @@ public final class ReaderModel {
       var icon = found.parsed.iconUrl
       if icon.isEmpty {
         icon = await findIcon(found.parsed.siteUrl.orIfEmpty(found.url))
+        try checkNotCleared(since: clearsBefore)
       }
       let feed = Feed(
         id: id, url: found.url, title: found.parsed.title.orIfEmpty(hostOf(found.url)),
@@ -1372,6 +1404,7 @@ public final class ReaderModel {
     try await load()
     update { current in current.adding = true }
     defer { update { current in current.adding = false } }
+    let clearsBefore = clears
     let listed = await Self.offMain {
       parseOpml(source).compactMap { item -> OpmlFeed? in
         let url = normalizeUrl(item.url)
@@ -1396,6 +1429,7 @@ public final class ReaderModel {
         return (item, secure)
       }
     }
+    try checkNotCleared(since: clearsBefore)
     return importResolved(resolved, group: group)
   }
 
@@ -1779,8 +1813,31 @@ public final class ReaderModel {
     await awaitWrites()
   }
 
-  /// Remove every feed, entry, body, setting and tombstone on this device.
-  fileprivate func clearLocal() async {
+  /// Forget every tombstone.
+  fileprivate func forgetRemovals() async {
+    forget(Array(state.tombstones.keys))
+    await awaitWrites()
+  }
+
+  /// Mark feeds as changed now, without sending them.
+  fileprivate func renewFeeds(_ ids: Set<String>) async {
+    let now = clock()
+    update { current in
+      for index in current.feeds.indices where ids.contains(current.feeds[index].id) {
+        current.feeds[index].updatedAt = now
+      }
+    }
+    let renewed = state.feeds.filter { feed in ids.contains(feed.id) }
+    persist { [store] in try await store.putFeeds(renewed) }
+    await awaitWrites()
+  }
+
+  /// Remove every feed, entry, body, setting and tombstone on this device, and drop the checks and
+  /// downloads under way, so none of them saves anything after.
+  fileprivate func clearLocal() async throws {
+    clears += 1
+    openTask?.cancel()
+    bodyDownloads = [:]
     update { current in
       current.keptUnread = []
       current.feeds = []
@@ -1800,9 +1857,20 @@ public final class ReaderModel {
       current.heldFeeds = nil
       current.frozenList = nil
     }
-    persist { [store] in try await store.clear() }
     select(.all)
-    await awaitWrites()
+    await queue.dropAll()
+    await applying?.value
+    try await withCheckedThrowingContinuation {
+      (continuation: CheckedContinuation<Void, any Error>) in
+      persist { [store] in
+        do {
+          try await store.clear()
+          continuation.resume()
+        } catch {
+          continuation.resume(throwing: error)
+        }
+      }
+    }
   }
 
   /// Fetch and judge one feed; nil when the fetch ran out of a time shorter than the full one.

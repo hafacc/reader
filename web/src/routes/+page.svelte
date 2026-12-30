@@ -505,13 +505,16 @@
                     >
                       <p class="font-semibold">{copy.firstRunSignInLine}</p>
                       <p class="text-sm">{copy.firstRunSignIn}</p>
-                      {#each ACCOUNT_PROVIDERS as provider (provider)}
-                        <ProviderButton
-                          {provider}
-                          onpreload={preloadSignIn}
-                          onpress={() => logFailure(signInFromEmpty(provider))}
-                        />
-                      {/each}
+                      <div class="flex flex-wrap gap-x-2 gap-y-3">
+                        {#each ACCOUNT_PROVIDERS as provider (provider)}
+                          <ProviderButton
+                            {provider}
+                            onpreload={preloadSignIn}
+                            onpress={() =>
+                              logFailure(signInFromEmpty(provider))}
+                          />
+                        {/each}
+                      </div>
                     </div>
                   {/if}
                 {/snippet}

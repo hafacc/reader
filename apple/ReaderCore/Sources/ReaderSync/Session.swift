@@ -26,6 +26,12 @@ public struct SyncTiming: Sendable, Equatable {
   }
 }
 
+// Time between looks at whether everything has been sent.
+private let landedCheckMs: Int64 = 50
+
+// Uploaded bodies between saves of which are left, since a long list takes time to save.
+private let bodySaveEvery = 20
+
 // Longest wait between upload tries, as a power of two times the retry wait.
 private let maxBackoffShift = 3
 
@@ -85,6 +91,15 @@ public final class Session {
   private let serialQueue: AsyncStream<SerialTask>.Continuation
   // The last body upload, which the next waits for, so they go one at a time.
   private var lastBodyUpload: Task<Void, Never>?
+  // Entries whose body is to upload, by its hash, and the hashes known to be in the account.
+  private var bodyEntries: [String: Set<String>] = [:]
+  private var sharedBodies: Set<String> = []
+  // Unsubscribed feeds whose entries in the account are still to be deleted.
+  private var dropping = 0
+  // Whether the first pass had finished before this session, so its settings are in the account.
+  private let joinedBefore: Bool
+  // Whether the server had every write at the last look, those of earlier sessions included.
+  private var serverHasAll = false
   private var stops: [Stop] = []
   private var outbox = Outbox()
   private var flushRetrying = false
@@ -144,6 +159,7 @@ public final class Session {
     self.timing = timing
     (serialTasks, serialQueue) = AsyncStream.makeStream(of: SerialTask.self)
     state = parseState(preferences.get(stateKey(uid)))
+    joinedBefore = state.merged
   }
 
   /// Whether what the account had when this session began is stored here: its feeds and settings
@@ -193,6 +209,7 @@ public final class Session {
         }
       }
       retryCreates()
+      retryBodies()
     }
   }
 
@@ -354,6 +371,34 @@ public final class Session {
     if outbox.hasQueued {
       flush()
     }
+  }
+
+  /// Whether nothing made or found here still has to be sent, as far as this session knows; false
+  /// until the first pass over the account has uploaded what it lacks.
+  var nothingWaits: Bool {
+    state.merged && (joinedBefore || settingsIn) && state.pending.isEmpty && state.bodies.isEmpty
+      && !outbox.hasQueued && flushJob == nil && outstanding == 0 && dropping == 0
+      && creating == nil && !writeFailed
+  }
+
+  /// Write queued changes now and wait, at most `milliseconds`, for everything made here to reach
+  /// the server; returns whether it has. Sync carries on either way.
+  func land(within milliseconds: Int64) async -> Bool {
+    serverHasAll = false
+    flushNow()
+    retryCreates()
+    retryBodies()
+    try? await untilTimeout(milliseconds: milliseconds, clock: clock) {
+      while !self.serverHasAll {
+        while !self.nothingWaits {
+          try await self.clock.sleep(milliseconds: landedCheckMs)
+        }
+        try await self.store.waitForPendingWrites()
+        try Task.checkCancellation()
+        self.serverHasAll = self.nothingWaits
+      }
+    }
+    return serverHasAll && nothingWaits
   }
 
   /// Take local changes; writes go out shortly in batches.
@@ -740,16 +785,7 @@ public final class Session {
 
   /// Wait until the network is back, or the retry wait passes.
   private func retryLater() async throws {
-    if online.value {
-      try await clock.sleep(milliseconds: timing.retryMs)
-    } else {
-      let online = online
-      try await untilTimeout(milliseconds: timing.retryMs, clock: clock) {
-        for await available in online.updates() where available {
-          break
-        }
-      }
-    }
+    try await waitToRetry(online: online, milliseconds: timing.retryMs, clock: clock)
   }
 
   /// Run a task until it succeeds or sync stops, waiting between tries.
@@ -797,16 +833,55 @@ public final class Session {
         group.map { entry in
           .entry(id: entry.id, document: entryDocument(entry, retention: retention), merge: false)
         })
-      for entry in group {
-        shareBody(entry)
+      shareBodies(group)
+    }
+  }
+
+  /// Upload entries' bodies the account does not have yet, each remembered until it is there.
+  private func shareBodies(_ entries: [Entry]) {
+    let known = Set(state.bodies)
+    let added = entries.filter { entry in
+      !entry.bodyHash.isEmpty && !sharedBodies.contains(entry.bodyHash) && !known.contains(entry.id)
+    }
+    if !added.isEmpty {
+      updateState { current in current.bodies += added.map(\.id) }
+      retryBodies()
+    }
+  }
+
+  /// Try again to upload the bodies still to do, as when back online.
+  public func retryBodies() {
+    if !state.bodies.isEmpty && !stopped {
+      let hashes = Dictionary(
+        host.local().entries.map { entry in (entry.id, entry.bodyHash) },
+        uniquingKeysWith: { _, last in last })
+      let done = state.bodies.filter { id in
+        let hash = hashes[id] ?? ""
+        return hash.isEmpty || sharedBodies.contains(hash)
+      }
+      if !done.isEmpty {
+        let ids = Set(done)
+        updateState { current in current.bodies.removeAll { id in ids.contains(id) } }
+      }
+      for id in state.bodies {
+        if let hash = hashes[id] {
+          bodyEntries[hash, default: []].insert(id)
+          uploadIfMissing(hash) { try await self.host.body(entryId: id) }
+        }
       }
     }
   }
 
-  /// Upload an entry's body unless the account already has it.
-  private func shareBody(_ entry: Entry) {
-    let entryId = entry.id
-    uploadIfMissing(entry.bodyHash) { try await self.host.body(entryId: entryId) }
+  /// Note that nothing is left to upload of the body `hash`.
+  private func bodyDone(_ hash: String) {
+    sharedBodies.insert(hash)
+    if let ids = bodyEntries.removeValue(forKey: hash) {
+      state.bodies.removeAll { id in ids.contains(id) }
+      // one saved as still to do is only looked up again
+      if state.bodies.count.isMultiple(of: bodySaveEvery) {
+        updateState { _ in }
+      }
+    }
   }
 
   /// Upload a body this device holds if the account no longer has it, as after it expired there.
@@ -817,6 +892,7 @@ public final class Session {
   /// Note a body just downloaded, so it is not looked up again this session.
   public func bodyPresent(_ hash: String) {
     checkedBodies.insert(hash)
+    bodyDone(hash)
   }
 
   /// Look a body up by hash and upload this device's text when the account lacks it; one at a
@@ -837,7 +913,11 @@ public final class Session {
                 expireAt: bodyExpiry(self.retention, now: self.clock.now()))
             }
           }
+          self.bodyDone(hash)
         } catch is CancellationError {
+        } catch let refused as RefusedWriteError {
+          syncLogger.warning("body refused, dropped: \(refused.cause)")
+          self.bodyDone(hash)
         } catch {
           self.checkedBodies.remove(hash)
           syncLogger.debug("body upload failed: \(error)")
@@ -942,7 +1022,9 @@ public final class Session {
 
   /// Delete the account's entries of an unsubscribed feed.
   private func dropRemoteEntries(_ feedId: String) {
+    dropping += 1
     tasks.launch {
+      defer { self.dropping -= 1 }
       try? await self.retrying {
         // subscribed again meanwhile: its entries are wanted after all
         if self.host.local().tombstones[feedTombstone + feedId] != nil {

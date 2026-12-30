@@ -74,7 +74,8 @@ Google SDK and no server.
 Sign in with Apple is the system's own sheet. It needs the capability on the App ID
 (`Config/Reader.entitlements`, made from `project.yml`) and the Apple provider in Firebase, both
 in `../firebase/README.md` (Sign in with Apple). To see its screens without an account, use
-`-demoScreen account-apple` or `account-both`.
+`-demoScreen account-apple` or `account-both`; `joining`, `joining-offline`, `unsent` and
+`signing-out` show the questions and waits of signing in and out.
 
 ## Tests in CI (Xcode Cloud)
 

@@ -370,6 +370,20 @@ fun OutlineButton(
     }
 }
 
+/** A bordered button in the error color, for what loses something. */
+@Composable
+fun WarningButton(label: String, onClick: () -> Unit) {
+    val error = MaterialTheme.colorScheme.error
+    OutlinedButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, error),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = error),
+    ) {
+        Text(label)
+    }
+}
+
 // How long a confirm button waits for its second tap, as on the web.
 private const val CONFIRM_MS = 4000L
 

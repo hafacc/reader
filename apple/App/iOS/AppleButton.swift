@@ -22,17 +22,36 @@ struct AppleButton: View {
       Coordinator(action: action)
     }
 
-    func makeUIView(context: Context) -> ASAuthorizationAppleIDButton {
-      let button = ASAuthorizationAppleIDButton(type: .continue, style: dark ? .white : .black)
+    func makeUIView(context: Context) -> UIView {
+      let button = TallTouchButton(type: .continue, style: dark ? .white : .black)
       button.cornerRadius = ProviderButton.cornerRadius
       button.addTarget(
         context.coordinator, action: #selector(Coordinator.tapped), for: .touchUpInside)
-      return button
+      let area = UIView()
+      area.addSubview(button)
+      button.translatesAutoresizingMaskIntoConstraints = false
+      NSLayoutConstraint.activate([
+        button.leadingAnchor.constraint(equalTo: area.leadingAnchor),
+        button.trailingAnchor.constraint(equalTo: area.trailingAnchor),
+        button.centerYAnchor.constraint(equalTo: area.centerYAnchor),
+        button.heightAnchor.constraint(equalToConstant: ProviderButton.size.height),
+      ])
+      return area
     }
 
-    func updateUIView(_ button: ASAuthorizationAppleIDButton, context: Context) {
+    func updateUIView(_ area: UIView, context: Context) {
       context.coordinator.action = action
-      button.isEnabled = context.environment.isEnabled
+      for case let button as UIControl in area.subviews {
+        button.isEnabled = context.environment.isEnabled
+      }
+    }
+  }
+
+  /// The system's button, also taking touches just above and below what it draws.
+  private final class TallTouchButton: ASAuthorizationAppleIDButton {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+      let extra = (ProviderButton.touchHeight - bounds.height) / 2
+      return bounds.insetBy(dx: 0, dy: -extra).contains(point)
     }
   }
 

@@ -155,7 +155,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    // Whether the account's data holds the loading screen: from opening and from signing in or replacing this device's data, until the screen lets the person in.
+    // Whether the account's data holds the loading screen: from opening and from signing in or answering what to do with this device's feeds, until the screen lets the person in.
     private val accountAwaited = MutableStateFlow(true)
 
     // Whether opening still waits for the checks of feeds past due; see ReaderModel.openChecks.
@@ -208,6 +208,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(logFailures) {
             // the account screen says why: the empty reader has no room, and Android may have restarted the app behind Apple's page
             syncUi.map { sync -> sync.signInProblem ?: sync.connectProblem }.distinctUntilChanged().filterNotNull().collect { showAccount() }
+        }
+        viewModelScope.launch(logFailures) {
+            // the account screen asks, also after a restart; someone reading an article finds it from the feed list instead
+            syncUi.map { sync -> sync.asks }.distinctUntilChanged().filter { asks -> asks && screen == Screen.List }.collect { showAccount() }
         }
         viewModelScope.launch(logFailures) {
             syncUi.map { sync -> sync.report.status }
@@ -358,12 +362,33 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         syncEngine.value?.setRetention(retention)
     }
 
-    /** Sign out after sending what is queued. */
+    /** Sign out after sending what is queued, and clear this device; asks first when not everything could be sent. */
     fun signOut() {
         syncEngine.value?.signOut()
     }
 
-    /** Replace this device's data with the waiting account's. */
+    /** Asked about unsent changes, stay signed in. */
+    fun staySignedIn() {
+        syncEngine.value?.staySignedIn()
+    }
+
+    /** Asked about unsent changes, sign out and clear this device all the same. */
+    fun signOutAnyway() {
+        syncEngine.value?.signOutAnyway()
+    }
+
+    /** Sign out before the account has synced; this device keeps everything. */
+    fun cancelSignIn() {
+        syncEngine.value?.cancelSignIn()
+    }
+
+    /** Asked about feeds the account lacks, add them to it. */
+    fun addLocal() {
+        accountAwaited.value = true
+        syncEngine.value?.addLocal()
+    }
+
+    /** Asked about feeds the account lacks, replace this device's data with the account's. */
     fun replaceLocal() {
         accountAwaited.value = true
         syncEngine.value?.replaceLocal()

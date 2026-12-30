@@ -301,11 +301,26 @@ final class AppModel {
     }
   }
 
-  /// Replace this device's data with the waiting account's.
+  /// Add this device's data to the account that signed in.
+  func addLocal() {
+    accountAwaited = true
+    syncEngine?.addLocal()
+  }
+
+  /// Replace this device's data with that of the account that signed in.
   func replaceLocal() {
     accountAwaited = true
     syncEngine?.replaceLocal()
   }
+
+  /// Whether nothing is over the screens, so a question can show.
+  private var canAsk: Bool { sheet == nil && webPage == nil && !covered }
+
+  /// Whether to ask what to do with this device's feeds.
+  var asksAboutFeeds: Bool { canAsk && syncUi.missingFeeds != nil }
+
+  /// Whether to ask about signing out before every change has reached the account.
+  var asksAboutUnsent: Bool { canAsk && syncUi.unsent }
 
   /// Open `url` in Safari's view, or a mail link in Mail.
   func open(_ url: URL) {

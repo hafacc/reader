@@ -29,6 +29,14 @@
     case accountBoth = "account-both"
     /// The account, just after trying to connect a sign-in whose email address is another account's.
     case accountEmailTaken = "account-email-taken"
+    /// The account, asking about this device's feeds just after signing in.
+    case joining
+    /// The account, signing in offline on a device with feeds.
+    case joiningOffline = "joining-offline"
+    /// The account, asking about changes that could not be sent when signing out.
+    case unsent
+    /// The account, signing out.
+    case signingOut = "signing-out"
     /// The account, signed out.
     case signedOut = "signed-out"
     /// The account, signed out after deleting it stopped halfway.
@@ -100,6 +108,18 @@
           report: SyncReport(
             status: .synced, feedsKnown: true, caughtUp: true, signedIn: true, providers: [.apple]),
           connectProblem: .emailInUse)
+      } else if screen == .joining || screen == .joiningOffline {
+        app.syncOverride = SyncUi(
+          report: SyncReport(
+            status: screen == .joining ? .waiting : .offline, email: "reader@example.com",
+            signedIn: true, providers: [.google]),
+          joining: true, missingFeeds: screen == .joining ? DemoData.feeds().count : nil)
+      } else if screen == .unsent || screen == .signingOut {
+        app.syncOverride = SyncUi(
+          report: SyncReport(
+            status: screen == .unsent ? .offline : .syncing, email: "reader@example.com",
+            retention: 90, feedsKnown: true, caughtUp: true, signedIn: true, providers: [.google]),
+          signingOut: screen == .signingOut, unsent: screen == .unsent)
       } else if screen == .deleteUnfinished {
         app.syncOverride = SyncUi(report: SyncReport(status: .off), deleteFailed: true)
       } else if screen == .accountBoth {
@@ -138,7 +158,7 @@
         app.notify(Copy.checksDelayed, action: .openSettings)
       case .add: app.sheet = .add
       case .account, .accountApple, .accountBoth, .accountEmailTaken, .signedOut,
-        .deleteUnfinished:
+        .deleteUnfinished, .joining, .joiningOffline, .unsent, .signingOut:
         app.show(.account)
       case .contact: app.show(.contact)
       case .privacy: app.show(.privacy)

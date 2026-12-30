@@ -241,7 +241,7 @@ interface ReaderDao {
     @Query("DELETE FROM tombstones")
     suspend fun clearTombstones()
 
-    /** Remove everything, before another account's data comes in. */
+    /** Remove everything, as at sign-out or before another account's data comes in. */
     @Transaction
     suspend fun clearAll() {
         clearBodies()

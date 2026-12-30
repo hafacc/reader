@@ -1,12 +1,14 @@
 <script lang="ts">
   import ArrowLeft from "@lucide/svelte/icons/arrow-left";
-  import LogOut from "@lucide/svelte/icons/log-out";
   import X from "@lucide/svelte/icons/x";
   import { untrack } from "svelte";
   import { feedbackUrl, sourceUrl } from "#lib/config.ts";
   import { copy } from "#lib/copy.ts";
   import type { Reader } from "#lib/reader.svelte.ts";
-  import { ACCOUNT_PROVIDERS } from "#lib/sync/accounts.ts";
+  import {
+    ACCOUNT_PROVIDERS,
+    type AccountProvider,
+  } from "#lib/sync/accounts.ts";
   import { type Retention, retentionFromDays } from "#lib/sync/documents.ts";
   import type { SyncStatus as Status } from "#lib/sync/host.ts";
   import type { InfoPage } from "#lib/types.ts";
@@ -47,9 +49,16 @@
     }
   });
 
-  const missingProviders = $derived(
-    ACCOUNT_PROVIDERS.filter((provider) => !sync.providers.includes(provider)),
-  );
+  /** The sign-in last asked to be connected, which a problem is about. */
+  let connectTried = $state<AccountProvider>("apple.com");
+
+  function connect(provider: AccountProvider): void {
+    connectTried = provider;
+    reportFailure(sync.connect(provider));
+  }
+
+  const plain =
+    "border-line hover:bg-side rounded-lg border px-3 py-2 disabled:opacity-60";
 
   /** Show a failed account action in the usual sync notice. */
   function reportFailure(action: Promise<void>): void {
@@ -138,35 +147,52 @@
       </div>
 
       <section
-        class="border-line flex flex-col items-start gap-3 rounded-lg border p-4 text-sm"
+        class="border-line flex flex-col items-start rounded-lg border p-4 text-sm {sync.hasAccount &&
+        !(sync.joining || sync.unsent)
+          ? "gap-4"
+          : "gap-3"}"
       >
         <h2 class="hidden font-semibold md:block">{copy.syncHeading}</h2>
-        {#if sync.status === "waiting"}
-          <p class="text-muted">
-            {#if sync.accountLabel}
-              {copy.syncSignedInAs}
-              <span class="text-ink [overflow-wrap:anywhere]"
-                >{sync.accountLabel}</span
-              >
-            {:else}
-              {copy.syncSignedInApple}
-            {/if}
-          </p>
-          <p>{copy.syncSwitchBody}</p>
+        {#if sync.joining && sync.status === "waiting"}
+          <p role="alert">{copy.syncMissing(sync.missingFeeds)}</p>
           <div class="flex flex-wrap gap-2">
             <button
               type="button"
-              class="border-line hover:bg-side rounded-lg border px-3 py-2"
-              onclick={() => reportFailure(sync.replaceLocal())}
+              class="border-accent bg-accent text-page rounded-lg border px-3 py-2 hover:opacity-90"
+              onclick={() => reportFailure(sync.addLocal())}
             >
-              {copy.syncSwitchReplace}
+              {copy.syncAddLocal}
             </button>
             <button
               type="button"
-              class="border-line hover:bg-side rounded-lg border px-3 py-2"
-              onclick={() => reportFailure(sync.signOut())}
+              class={plain}
+              onclick={() => reportFailure(sync.replaceLocal())}
             >
-              {copy.syncSwitchCancel}
+              {copy.syncRemoveLocal}
+            </button>
+            {@render cancelSignIn()}
+          </div>
+        {:else if sync.joining}
+          {@render status()}
+          {@render cancelSignIn()}
+        {:else if sync.unsent}
+          <p role="alert">{copy.syncUnsent}</p>
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class={plain}
+              disabled={sync.signingOut}
+              onclick={() => sync.staySignedIn()}
+            >
+              {copy.syncStay}
+            </button>
+            <button
+              type="button"
+              class="border-danger text-danger hover:bg-side rounded-lg border px-3 py-2 disabled:opacity-60"
+              disabled={sync.signingOut}
+              onclick={() => reportFailure(sync.signOut(true))}
+            >
+              {copy.syncSignOutAnyway}
             </button>
           </div>
         {:else if sync.hasAccount}
@@ -190,54 +216,47 @@
               <span>{copy.syncSignedInApple}</span>
             {/if}
           </div>
-          <p class="flex items-center gap-2">
-            <SyncStatus
-              status={sync.status}
-              class="size-4 {statusColor[sync.status]}"
-            />
-            {sync.statusText}
-          </p>
+          {@render status()}
           {#if sync.loadingOlder}
             <p class="text-muted">{copy.syncLoadingOlder}</p>
           {/if}
-          <div class="flex w-full flex-col gap-2">
+          <div class="flex w-full flex-col gap-1">
             <span class="font-medium">{copy.syncSignIns}</span>
-            {#each sync.providers as provider (provider)}
-              <p class="flex justify-between gap-4">
-                <span
-                  >{provider === "google.com"
-                    ? copy.syncGoogle
-                    : copy.syncApple}</span
-                >
-                <span class="text-muted">{copy.syncConnected}</span>
-              </p>
-            {/each}
-            {#each missingProviders as provider (provider)}
-              <p class="text-muted">
-                {provider === "google.com"
-                  ? copy.syncConnectGoogle
-                  : copy.syncConnectApple}
-              </p>
-              <ProviderButton
-                {provider}
-                disabled={sync.connecting || sync.deleting}
-                onpress={() => reportFailure(sync.connect(provider))}
-              />
-              {#if sync.connectProblem}
-                <p class="text-danger" role="alert">
-                  {#if sync.connectProblem === "blocked"}
-                    {copy.syncPopupBlocked}
-                  {:else if sync.connectProblem === "failed"}
-                    {copy.syncConnectFailed}
+            <p class="text-muted">{copy.syncSignInsNote}</p>
+            <div class="mt-1 flex flex-col">
+              {#each ACCOUNT_PROVIDERS as provider (provider)}
+                <div class="flex min-h-9 items-center justify-between gap-4">
+                  <span
+                    >{provider === "google.com"
+                      ? copy.syncGoogle
+                      : copy.syncApple}</span
+                  >
+                  {#if sync.providers.includes(provider)}
+                    <span class="text-muted">{copy.syncConnected}</span>
                   {:else}
-                    <InUse
+                    <ProviderButton
                       {provider}
-                      emailOnly={sync.connectProblem === "email-in-use"}
+                      disabled={sync.connecting || sync.deleting}
+                      onpress={() => connect(provider)}
                     />
                   {/if}
-                </p>
-              {/if}
-            {/each}
+                </div>
+              {/each}
+            </div>
+            {#if sync.connectProblem}
+              <p class="text-danger mt-1" role="alert">
+                {#if sync.connectProblem === "blocked"}
+                  {copy.syncPopupBlocked}
+                {:else if sync.connectProblem === "failed"}
+                  {copy.syncConnectFailed}
+                {:else}
+                  <InUse
+                    provider={connectTried}
+                    emailOnly={sync.connectProblem === "email-in-use"}
+                  />
+                {/if}
+              </p>
+            {/if}
           </div>
           <div class="flex w-full flex-col gap-2">
             <span class="font-medium">{copy.retentionLabel}</span>
@@ -249,19 +268,20 @@
             />
             <p class="text-muted">{copy.retentionNote}</p>
           </div>
+          <p class="text-muted">{copy.syncSignOutNote}</p>
           <button
             type="button"
-            class="border-line hover:bg-side flex items-center gap-1.5 rounded-lg border px-3 py-2"
+            class={plain}
+            disabled={sync.signingOut || sync.deleting}
             onclick={() => reportFailure(sync.signOut())}
           >
-            <LogOut class="size-3.5" />
             {copy.syncSignOut}
           </button>
           <p class="text-muted">{copy.syncDeleteHint}</p>
           <ConfirmButton
             label={sync.deleting ? copy.syncDeleting : copy.syncDeleteAccount}
             confirmLabel={copy.syncDeleteConfirm}
-            disabled={sync.deleting}
+            disabled={sync.deleting || sync.signingOut}
             onconfirm={() => sync.deleteAccount()}
           />
           {#if sync.deleteProblem}
@@ -273,13 +293,15 @@
           {/if}
         {:else}
           <p class="text-muted">{copy.syncExplain}</p>
-          {#each ACCOUNT_PROVIDERS as provider (provider)}
-            <ProviderButton
-              {provider}
-              disabled={sync.status === "connecting"}
-              onpress={() => sync.signIn(provider)}
-            />
-          {/each}
+          <div class="flex flex-wrap gap-x-2 gap-y-3">
+            {#each ACCOUNT_PROVIDERS as provider (provider)}
+              <ProviderButton
+                {provider}
+                disabled={sync.status === "connecting"}
+                onpress={() => sync.signIn(provider)}
+              />
+            {/each}
+          </div>
           {#if sync.signInProblem === "blocked"}
             <p class="text-muted" role="alert">{copy.syncPopupBlocked}</p>
           {:else if sync.signInProblem === "email-in-use"}
@@ -344,3 +366,23 @@
     </div>
   </div>
 </section>
+
+{#snippet status()}
+  <p class="flex items-center gap-2">
+    <SyncStatus
+      status={sync.status}
+      class="size-4 {statusColor[sync.status]}"
+    />
+    {sync.statusText}
+  </p>
+{/snippet}
+
+{#snippet cancelSignIn()}
+  <button
+    type="button"
+    class={plain}
+    onclick={() => reportFailure(sync.cancelSignIn())}
+  >
+    {copy.syncCancelSignIn}
+  </button>
+{/snippet}

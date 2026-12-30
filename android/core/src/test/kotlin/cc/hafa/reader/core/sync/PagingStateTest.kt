@@ -83,19 +83,4 @@ class PagingStateTest {
         assertEquals(0L, listenFrom(500, 1000))
         assertEquals(0L, listenFrom(0, 1000))
     }
-
-    @Test
-    fun `a different account waits for a choice only when this device holds data`() {
-        assertTrue(needsChoice("a", "b", true))
-        assertFalse(needsChoice("a", "b", false))
-        assertFalse(needsChoice("a", "a", true))
-        assertFalse(needsChoice("", "b", true))
-    }
-
-    @Test
-    fun `removals alone count as an account's data`() {
-        val empty = LocalData(emptyList(), emptyList(), emptyMap(), emptyMap())
-        assertFalse(hasLocalData(empty))
-        assertTrue(hasLocalData(empty.copy(tombstones = mapOf("feed:x" to 1L))))
-    }
 }

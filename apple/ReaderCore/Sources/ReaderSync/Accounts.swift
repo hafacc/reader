@@ -2,11 +2,11 @@ import Foundation
 
 /// A way to sign in to an account.
 public enum AccountProvider: String, Sendable, CaseIterable {
-  /// An Apple Account.
-  case apple = "apple.com"
-
   /// A Google account.
   case google = "google.com"
+
+  /// An Apple Account.
+  case apple = "apple.com"
 }
 
 /// The sign-ins connected to an account, from Firebase's provider ids; ids of anything else are

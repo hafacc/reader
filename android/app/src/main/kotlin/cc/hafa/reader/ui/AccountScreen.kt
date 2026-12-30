@@ -17,10 +17,10 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +53,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -62,7 +64,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
@@ -84,12 +85,22 @@ import cc.hafa.reader.core.sync.accountInitial
 import cc.hafa.reader.core.sync.avatarPhotoAddress
 import cc.hafa.reader.sync.SyncConfig
 import coil3.compose.AsyncImage
+import java.text.NumberFormat
 
 // the status dot's pulse, as on the web: down to this opacity and back over the whole time
 private const val PULSE_ALPHA = 0.45f
 private const val PULSE_MS = 1400
 private const val AVATAR_WEIGHT = 650
 private const val DISABLED_ALPHA = 0.6f
+
+// Google's and Apple's buttons: one size, the title 43% of the height, as Apple's guidelines ask, and Apple's artwork
+// (31 by 44) as tall as the button.
+private val PROVIDER_WIDTH = 196.dp
+private val PROVIDER_HEIGHT = 36.dp
+private val PROVIDER_TITLE = 15.5.dp
+private val PROVIDER_LOGO_WIDTH = PROVIDER_HEIGHT * 31 / 44
+private const val MAX_PROVIDER_SCALE = 1.5f
+
 // CSS ease-in-out
 private val EASE_IN_OUT = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
 
@@ -200,8 +211,8 @@ fun AccountAvatar(report: SyncReport, large: Boolean = false) {
     }
 }
 
-/** Sign-in and sync: signed out, waiting for the account choice, or signed in; with links to the privacy policy, terms, contact, feedback and the source code. */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+/** Sign-in and sync: signed out, asking what to do with this device's feeds or unsent changes, or signed in; with links to the privacy policy, terms, contact, feedback and the source code. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountScreen(viewModel: ReaderViewModel) {
     val colors = ReaderTheme.colors
@@ -227,12 +238,24 @@ fun AccountScreen(viewModel: ReaderViewModel) {
             Modifier.scrollingScreen(padding),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (report.status == SyncStatus.Waiting) {
+            if (sync.undecided) {
                 Note(signedInAs)
-                Text(stringResource(R.string.sync_switch_body), fontSize = 14.sp, lineHeight = 20.sp, color = colors.text)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlineButton(stringResource(R.string.sync_switch_replace), onClick = viewModel::replaceLocal)
-                    OutlineButton(stringResource(R.string.sync_switch_cancel), onClick = viewModel::signOut)
+                if (sync.missingFeeds == 0) {
+                    SyncStatusLine(report.status)
+                    OutlineButton(stringResource(R.string.sync_cancel_sign_in), onClick = viewModel::cancelSignIn)
+                } else {
+                    val count = NumberFormat.getInstance().format(sync.missingFeeds)
+                    Question(pluralStringResource(R.plurals.sync_missing_feeds, sync.missingFeeds, count)) {
+                        Button(onClick = viewModel::addLocal, shape = RoundedCornerShape(8.dp)) { Text(stringResource(R.string.sync_missing_add)) }
+                        OutlineButton(stringResource(R.string.sync_missing_remove), onClick = viewModel::replaceLocal)
+                        OutlineButton(stringResource(R.string.sync_cancel_sign_in), onClick = viewModel::cancelSignIn)
+                    }
+                }
+            } else if (sync.unsent) {
+                Note(signedInAs)
+                Question(stringResource(R.string.sync_unsent)) {
+                    OutlineButton(stringResource(R.string.sync_stay), onClick = viewModel::staySignedIn)
+                    WarningButton(stringResource(R.string.sync_sign_out_anyway), onClick = viewModel::signOutAnyway)
                 }
             } else if (report.signedIn) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -246,22 +269,25 @@ fun AccountScreen(viewModel: ReaderViewModel) {
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SyncStatusIcon(report.status, syncStatusColor(report.status), 16.dp)
-                    Text(syncStatusText(report.status), fontSize = 14.sp, lineHeight = 20.sp, color = colors.text)
-                }
+                SyncStatusLine(report.status)
                 if (report.loadingOlder) {
                     Note(AnnotatedString(stringResource(R.string.sync_loading_older)))
                 }
                 SignIns(sync, viewModel::connect)
                 RetentionChoice(report.retention, viewModel::setRetention)
-                OutlineButton(stringResource(R.string.sync_sign_out), onClick = viewModel::signOut, icon = Icons.AutoMirrored.Outlined.Logout)
+                Note(AnnotatedString(stringResource(R.string.sync_clears)))
+                OutlineButton(
+                    stringResource(R.string.sync_sign_out),
+                    onClick = viewModel::signOut,
+                    icon = Icons.AutoMirrored.Outlined.Logout,
+                    enabled = !sync.signingOut && !sync.deleting,
+                )
                 Note(AnnotatedString(stringResource(R.string.sync_delete_hint)))
                 ConfirmButton(
                     label = stringResource(if (sync.deleting) R.string.sync_deleting else R.string.sync_delete_account),
                     confirmLabel = stringResource(R.string.sync_delete_confirm),
                     confirming = confirming && !sync.deleting,
-                    enabled = !sync.deleting,
+                    enabled = !sync.deleting && !sync.signingOut,
                     onClick = {
                         if (confirming) {
                             confirming = false
@@ -276,9 +302,7 @@ fun AccountScreen(viewModel: ReaderViewModel) {
                 }
             } else {
                 Note(AnnotatedString(stringResource(R.string.sync_explain)))
-                for (provider in AccountProvider.entries) {
-                    ProviderButton(provider, onClick = { viewModel.signIn(provider) }, enabled = report.status != SyncStatus.Connecting)
-                }
+                ProviderButtons(viewModel::signIn, enabled = report.status != SyncStatus.Connecting && !sync.signingOut)
                 when (sync.signInProblem) {
                     SignInProblem.Failed -> ErrorNote(stringResource(R.string.sync_sign_in_failed))
                     SignInProblem.EmailInUse -> ErrorNote(stringResource(R.string.sync_email_in_use))
@@ -296,13 +320,25 @@ fun AccountScreen(viewModel: ReaderViewModel) {
     }
 }
 
+/** Google's and Apple's buttons for signing in, side by side where they fit. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ProviderButtons(onSignIn: (AccountProvider) -> Unit, enabled: Boolean = true) {
+    // no space between rows: each button's touch area is 12dp taller than it looks
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (provider in AccountProvider.entries) {
+            ProviderButton(provider, onClick = { onSignIn(provider) }, enabled = enabled)
+        }
+    }
+}
+
 /**
  * Signs in with [provider], in its own colors and with its own logo: Apple's
- * button is black on light and white on dark, its artwork as tall as the
- * button and its title 43% of that height, as Apple's guidelines ask.
+ * button is black on light and white on dark. Both are one size, which grows
+ * with the system's text size, in a touch area at least 48dp tall.
  */
 @Composable
-fun ProviderButton(provider: AccountProvider, onClick: () -> Unit, enabled: Boolean = true) {
+private fun ProviderButton(provider: AccountProvider, onClick: () -> Unit, enabled: Boolean) {
     val colors = ReaderTheme.colors
     val dark = isSystemInDarkTheme()
     val google = provider == AccountProvider.Google
@@ -320,60 +356,96 @@ fun ProviderButton(provider: AccountProvider, onClick: () -> Unit, enabled: Bool
     } else {
         Color.White
     }
+    val density = LocalDensity.current
+    val scale = with(density) { PROVIDER_TITLE.value.sp.toDp() / PROVIDER_TITLE }.coerceIn(1f, MAX_PROVIDER_SCALE)
     Button(
         onClick = onClick,
-        modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth().alpha(if (enabled) 1f else DISABLED_ALPHA),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .size(PROVIDER_WIDTH * scale, PROVIDER_HEIGHT * scale)
+            .alpha(if (enabled) 1f else DISABLED_ALPHA),
         enabled = enabled,
         shape = RoundedCornerShape(8.dp),
         border = if (google) BorderStroke(1.dp, colors.line) else null,
         colors = ButtonDefaults.buttonColors(containerColor = fill, contentColor = content, disabledContainerColor = fill, disabledContentColor = content),
-        contentPadding = PaddingValues(start = 8.dp, end = 40.dp),
+        contentPadding = PaddingValues(start = 4.dp, end = 8.dp),
     ) {
         Icon(
             painterResource(if (google) R.drawable.google_logo else R.drawable.apple_logo),
             null,
+            modifier = Modifier.size(PROVIDER_LOGO_WIDTH * scale, PROVIDER_HEIGHT * scale),
             tint = if (google) Color.Unspecified else content,
         )
         Text(
             stringResource(if (google) R.string.sync_continue_google else R.string.sync_continue_apple),
-            modifier = Modifier.weight(1f),
-            fontSize = 19.sp,
+            fontSize = with(density) { (PROVIDER_TITLE * scale).toSp() },
             fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }
 
-/** Which sign-ins open the account, and a button to connect the missing one. */
+/** Which sign-ins open the account, each on a row with a button to connect it when missing. */
 @Composable
 private fun SignIns(sync: SyncUi, onConnect: (AccountProvider) -> Unit) {
     val colors = ReaderTheme.colors
-    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.padding(top = 12.dp)) {
         Text(stringResource(R.string.sync_sign_ins), fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
-        val (connected, missing) = AccountProvider.entries.partition { provider -> provider in sync.report.providers }
-        for (provider in connected) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Note(AnnotatedString(stringResource(R.string.sync_either_opens)), Modifier.padding(top = 4.dp, bottom = 8.dp))
+        for (provider in AccountProvider.entries) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = PROVIDER_HEIGHT),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     stringResource(if (provider == AccountProvider.Google) R.string.sync_google else R.string.sync_apple),
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
                     color = colors.text,
                 )
-                Text(stringResource(R.string.sync_connected), fontSize = 14.sp, lineHeight = 20.sp, color = colors.muted)
+                if (provider in sync.report.providers) {
+                    Text(stringResource(R.string.sync_connected), fontSize = 14.sp, lineHeight = 20.sp, color = colors.muted)
+                } else {
+                    ProviderButton(provider, onClick = { onConnect(provider) }, enabled = !sync.connecting && !sync.deleting && !sync.signingOut)
+                }
             }
         }
-        for (provider in missing) {
-            val google = provider == AccountProvider.Google
-            Note(AnnotatedString(stringResource(if (google) R.string.sync_connect_google else R.string.sync_connect_apple)))
-            ProviderButton(provider, onClick = { onConnect(provider) }, enabled = !sync.connecting && !sync.deleting)
-            when (sync.connectProblem) {
-                ConnectProblem.Failed -> ErrorNote(stringResource(R.string.sync_connect_failed))
-                ConnectProblem.InUse -> InUseNote(stringResource(if (google) R.string.sync_google_in_use else R.string.sync_apple_in_use))
-                ConnectProblem.EmailInUse -> InUseNote(stringResource(R.string.sync_email_taken))
-                null -> Unit
+        when (sync.connectProblem) {
+            ConnectProblem.Failed -> ErrorNote(stringResource(R.string.sync_connect_failed))
+            ConnectProblem.InUse -> {
+                // the sign-in that is missing is the one that could not be connected
+                val google = AccountProvider.Google !in sync.report.providers
+                InUseNote(stringResource(if (google) R.string.sync_google_in_use else R.string.sync_apple_in_use))
             }
+            ConnectProblem.EmailInUse -> InUseNote(stringResource(R.string.sync_email_taken))
+            null -> Unit
         }
     }
+}
+
+/** How sync is doing, in an icon and words. */
+@Composable
+private fun SyncStatusLine(status: SyncStatus) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SyncStatusIcon(status, syncStatusColor(status), 16.dp)
+        Text(syncStatusText(status), fontSize = 14.sp, lineHeight = 20.sp, color = ReaderTheme.colors.text)
+    }
+}
+
+/** Something the person has to choose, announced when it appears, over its [answers]. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Question(text: String, answers: @Composable () -> Unit) {
+    Text(
+        text,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        color = ReaderTheme.colors.text,
+    )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { answers() }
 }
 
 /** Says with [problem] that a sign-in belongs to another account, and links to the page that deletes that one without touching this device. */
@@ -422,8 +494,8 @@ private fun RetentionChoice(retention: RetentionDays, onChange: (RetentionDays) 
 }
 
 @Composable
-private fun Note(text: AnnotatedString) {
-    Text(text, fontSize = 14.sp, lineHeight = 20.sp, color = ReaderTheme.colors.muted)
+private fun Note(text: AnnotatedString, modifier: Modifier = Modifier) {
+    Text(text, modifier, fontSize = 14.sp, lineHeight = 20.sp, color = ReaderTheme.colors.muted)
 }
 
 @OptIn(ExperimentalLayoutApi::class)

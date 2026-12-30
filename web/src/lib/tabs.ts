@@ -3,7 +3,11 @@ export type TabNews =
   /** Feeds, view settings or removals changed. */
   | { kind: "lists" }
   /** These entries were added or marked. */
-  | { kind: "entries"; ids: string[] };
+  | { kind: "entries"; ids: string[] }
+  /** The person is signing out: send what waits for the account now. */
+  | { kind: "send" }
+  /** What is stored is being cleared or replaced: stop at once and open again. */
+  | { kind: "reopen" };
 
 const CHANNEL = "h-reader:tabs";
 const EXTENSION_LOCK = "h-reader:extension";
@@ -35,13 +39,15 @@ export class Tabs {
 }
 
 /**
- * Run a task with the extension while no other tab does. The browser lets go
- * of the turn when a tab closes, and does not freeze one that has it.
+ * Run a task while no other tab runs one under the same `lock`, by default the
+ * one for talking to the extension. The browser lets go of the turn when a tab
+ * closes, and does not freeze one that has it.
  */
 export async function inTurn<Result>(
   task: () => Promise<Result>,
+  lock = EXTENSION_LOCK,
 ): Promise<Result> {
   // missing in a page not served over https
   const locks: LockManager | null | undefined = navigator.locks;
-  return locks ? await locks.request(EXTENSION_LOCK, task) : await task();
+  return locks ? await locks.request(lock, task) : await task();
 }

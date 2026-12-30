@@ -1,5 +1,6 @@
 package cc.hafa.reader.core
 
+import cc.hafa.reader.core.sync.DueSignOut
 import cc.hafa.reader.core.sync.FEED_TOMBSTONE
 import cc.hafa.reader.core.sync.LocalChange
 import cc.hafa.reader.core.sync.LocalData
@@ -202,7 +203,8 @@ private fun hostOf(address: String): String = address.toHttpUrlOrNull()?.host ?:
  * [savingData] says whether the device asks to save data (Data Saver on
  * Android); then no neighbor's body is downloaded and no picture fetched ahead.
  * [online] says whether the device has a network, so opening does not wait
- * for checks that cannot answer.
+ * for checks that cannot answer. [dueSignOut] says whether a sign-out was cut
+ * short, whose clearing is then finished before anything is loaded.
  */
 class ReaderModel(
     private val store: ReaderStore,
@@ -215,6 +217,7 @@ class ReaderModel(
     private val onBackgroundWork: () -> Unit = {},
     private val savingData: () -> Boolean = { false },
     private val online: () -> Boolean = { true },
+    private val dueSignOut: DueSignOut? = null,
 ) {
     private val mutableState = MutableStateFlow(ReaderState())
 
@@ -308,6 +311,16 @@ class ReaderModel(
 
         override suspend fun body(entryId: String): String = store.getBody(entryId)
 
+        override suspend fun renewFeeds(ids: Set<String>) {
+            changeFeeds({ feed -> feed.id in ids }) { feed -> feed }
+            awaitWrites()
+        }
+
+        override suspend fun forgetRemovals() {
+            forget(state.value.tombstones.keys)
+            awaitWrites()
+        }
+
         override suspend fun clear() = clearLocal()
     }
 
@@ -339,6 +352,10 @@ class ReaderModel(
     suspend fun load() {
         loadLock.withLock {
             if (!state.value.loaded) {
+                if (dueSignOut?.clearDue == true) {
+                    store.clear()
+                    dueSignOut.cleared()
+                }
                 val stored = store.loadFeeds()
                 val feeds = stored.map(::markedHttp)
                 val remarked = feeds.filterIndexed { index, feed -> feed != stored[index] }
@@ -674,7 +691,12 @@ class ReaderModel(
                 try {
                     val shared = sync?.fetchBody(entry.bodyHash) ?: ""
                     if (shared.isNotEmpty()) {
-                        persist { store.putBody(entry.id, shared) }
+                        persist {
+                            // the device may have been cleared meanwhile
+                            if (entryById(entry.id) != null) {
+                                store.putBody(entry.id, shared)
+                            }
+                        }
                         awaitWrites()
                     }
                     shared
@@ -1530,32 +1552,48 @@ class ReaderModel(
         awaitWrites()
     }
 
-    /** Remove every feed, entry, body, setting and tombstone on this device. */
+    /** Remove every feed, entry, body, setting and tombstone on this device, and with the feeds their background checks; throws when the store could not. */
     private suspend fun clearLocal() {
-        update { current ->
-            current.copy(
-                keptUnread = emptySet(),
-                feeds = emptyList(),
-                entries = emptyList(),
-                settings = emptyMap(),
-                settingsTimes = emptyMap(),
-                tombstones = emptyMap(),
-                pinned = emptySet(),
-                heldTopics = emptyMap(),
-                currentId = "",
-                body = "",
-                bodyId = "",
-                aheadBodies = emptyMap(),
-                aheadPictures = emptyMap(),
-                frozenRank = emptyMap(),
-                heldEntries = null,
-                heldFeeds = null,
-                frozenList = null,
-            )
+        val cleared = CompletableDeferred<Unit>()
+        openJob?.cancel()
+        // one cut off by the sign-out may never answer, and would hold up the same article later
+        bodyDownloads.values.forEach { download -> download.cancel() }
+        bodyDownloads.clear()
+        // under the lock, so the save of a check under way is queued before the clearing, not after
+        synchronized(feedEdits) {
+            update { current ->
+                current.copy(
+                    keptUnread = emptySet(),
+                    feeds = emptyList(),
+                    entries = emptyList(),
+                    settings = emptyMap(),
+                    settingsTimes = emptyMap(),
+                    tombstones = emptyMap(),
+                    pinned = emptySet(),
+                    heldTopics = emptyMap(),
+                    currentId = "",
+                    body = "",
+                    bodyId = "",
+                    aheadBodies = emptyMap(),
+                    aheadPictures = emptyMap(),
+                    frozenRank = emptyMap(),
+                    heldEntries = null,
+                    heldFeeds = null,
+                    frozenList = null,
+                )
+            }
+            persist {
+                try {
+                    store.clear()
+                    cleared.complete(Unit)
+                } catch (failure: Exception) {
+                    cleared.completeExceptionally(failure)
+                    throw failure
+                }
+            }
         }
-        persist { store.clear() }
         select(Selection.All)
-        awaitWrites()
+        cleared.await()
     }
 
     /** Fetch and judge one feed; null when the fetch ran out of a time shorter than the full one. */

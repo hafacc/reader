@@ -2,6 +2,8 @@ package cc.hafa.reader.core.sync
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -118,6 +120,9 @@ interface SyncBackend {
 
     /** The documents of one account. */
     fun storeFor(uid: String): AccountStore
+
+    /** Remove the saved copy of accounts' documents the store itself keeps on this device; stores given out before no longer work. */
+    suspend fun clearSaved()
 }
 
 /** Why the last sign-in did not happen. */
@@ -147,6 +152,14 @@ data class SyncUi(
     val report: SyncReport = SyncReport(),
     /** Why the last sign-in did not happen; null when it did, or was closed. */
     val signInProblem: SignInProblem? = null,
+    /** Whether an account is signed in but not synced yet, since this device has feeds the account may lack. */
+    val undecided: Boolean = false,
+    /** How many of this device's feeds the account lacks, for the person to say what to do with them; 0 while unknown or not asked. */
+    val missingFeeds: Int = 0,
+    /** Whether the person is signing out: what is left to send is being sent, or this device cleared. */
+    val signingOut: Boolean = false,
+    /** Whether signing out waits for the person, since changes here have not reached the account and would be lost. */
+    val unsent: Boolean = false,
     /** Whether another sign-in is being connected. */
     val connecting: Boolean = false,
     /** Why the last sign-in was not connected; null when it was, or was closed. */
@@ -160,12 +173,21 @@ data class SyncUi(
 ) {
     /** Whether an account is signed in, or signing in. */
     val signedIn: Boolean get() = report.signedIn || report.status == SyncStatus.Connecting
+
+    /** Whether the person has to choose before signing in or out goes on. */
+    val asks: Boolean get() = missingFeeds > 0 || unsent
 }
 
 private val logger: Logger = Logger.getLogger("cc.hafa.reader.sync")
 
 // Longest wait at sign-out for written changes to reach the server, which takes them only while signed in.
 private const val SIGN_OUT_WAIT_MS = 5_000L
+
+// Longest wait for the store's saved copy to be cleared, which a sign-in meanwhile waits for.
+private const val CLEAR_SAVED_WAIT_MS = 5_000L
+
+// Pause between looks at whether everything has been sent, at sign-out.
+private const val SENT_CHECK_MS = 250L
 
 /**
  * Optional sign-in with Google or Apple and Firestore sync, following the signed-in
@@ -175,11 +197,15 @@ private const val SIGN_OUT_WAIT_MS = 5_000L
  * session just sends this device's changes and uploads the entries it
  * found; [enterForeground] adds the listeners and the pass over the account.
  *
- * A different account than the one this device last synced with, while the
- * device holds data, waits for the person to choose: replace this device's
- * data with that account's, or cancel the sign-in. One account's data is
- * never sent to another. Changes made before anyone is known wait and go to
- * the account that signs in.
+ * On a device with feeds, an account other than the one it last synced with
+ * is read first. If it lacks some of them, nothing is uploaded or removed
+ * until the person says whether to add them to the account, remove them or
+ * cancel the sign-in. Changes made before anyone is known wait and go to the
+ * account that signs in.
+ *
+ * Signing out clears this device, once everything on it has reached the
+ * account or the person accepts losing the rest. A sign-in that ends by
+ * itself clears nothing.
  */
 class SyncEngine(
     private val auth: AccountAuth,
@@ -205,12 +231,35 @@ class SyncEngine(
     @Volatile
     private var uid: String? = null
 
+    // Whether the account waits to be synced until its feeds are read and the person has answered, if asked.
     @Volatile
-    private var waiting = false
+    private var undecided = false
 
-    private val replacing = AtomicBoolean(false)
+    // The feeds that account follows; null until read.
+    @Volatile
+    private var accountFeeds: Set<String>? = null
 
-    // Guards early, authHeard and heldForDelete, and keeps queued changes in the order they were made.
+    // Whether the last try at reading them failed.
+    @Volatile
+    private var readFailed = false
+
+    // Reads them.
+    @Volatile
+    private var reading: Job? = null
+
+    // Whether this device's data is being joined with the account's, after an answer or without a question.
+    private val answering = AtomicBoolean(false)
+
+    private val dueSignOut = DueSignOut(preferences)
+
+    // Clears the store's saved copy after a sign-out; no account syncs until it ends.
+    @Volatile
+    private var clearingSaved: Job? = null
+
+    // Whether a sign-out the person pressed is under way.
+    private val leaving = AtomicBoolean(false)
+
+    // Guards early, authHeard, heldForDelete, and starting and ending a session, and keeps queued changes in the order they were made.
     private val changesLock = Any()
 
     // Changes made before the first answer about who is signed in.
@@ -232,6 +281,7 @@ class SyncEngine(
             backend.online.collect { available ->
                 if (available) {
                     session?.retryCreates()
+                    session?.retryBodies()
                 }
                 report()
             }
@@ -246,20 +296,34 @@ class SyncEngine(
         }
     }
 
-    private fun onAuth(next: AuthState) {
+    private suspend fun onAuth(heard: AuthState) {
+        val next = if (heard.known && dueSignOut.account != null && !leaving.get()) finishSignOut(heard) else heard
+        if (next.known && next.uid == null && !authHeard && dueSignOut.savedDue) {
+            // left by a sign-out before this start
+            startClearingSaved()
+        } else if (next.uid != null) {
+            clearingSaved?.join()
+        }
         if (next.known && next.uid != uid) {
-            session?.stop()
-            session = null
-            uid = next.uid
-            val signedIn = next.uid
-            waiting = signedIn != null && needsChoice(preferences.get(ACCOUNT_KEY) ?: "", signedIn, hasLocalData(host.local()))
-            if (signedIn != null && !waiting) {
-                synchronized(changesLock) { begin(signedIn, emptyList()) }
+            synchronized(changesLock) {
+                session?.stop()
+                session = null
+                uid = next.uid
+                reading?.cancel()
+                accountFeeds = null
+                readFailed = false
+                next.uid?.let(::arrive)
             }
+            mutableUi.update { current -> current.copy(unsent = false) }
+        }
+        if (next.known && next.uid == null) {
+            undecided = false
+            // changes made from now on are not queued, so the next sign-in to the account looks at everything again
+            preferences.get(ACCOUNT_KEY)?.let { last -> forgetProgress(preferences, last) }
         }
         if (next.known) {
             synchronized(changesLock) {
-                // signed out, or waiting for a choice: early changes are dropped, as later ones would be
+                // signed out, or not decided yet: early changes are dropped, as later ones would be; the first pass finds them
                 session?.let { current -> early.forEach(current::queue) }
                 early.clear()
                 authHeard = true
@@ -268,7 +332,118 @@ class SyncEngine(
         report()
     }
 
+    // Sync an account that just signed in, or first find out which of this device's feeds it lacks; called with changesLock held.
+    private fun arrive(account: String) {
+        val last = preferences.get(ACCOUNT_KEY)
+        val local = host.local()
+        undecided = last != account && (local.feeds.isNotEmpty() || local.tombstones.isNotEmpty())
+        if (!undecided) {
+            begin(account, emptyList())
+        } else if (local.feeds.isEmpty()) {
+            reading = scope.launch { join(account) }
+        } else {
+            readAccount(account)
+        }
+    }
+
+    /**
+     * Merge what this device has into the account signing in, unless that
+     * ended meanwhile. Feeds the account lacks count as changed now, so its
+     * older removals do not take them away.
+     */
+    private suspend fun join(account: String) {
+        val last = preferences.get(ACCOUNT_KEY)
+        if (last != null && last != account) {
+            // removed under another account, so not for this one
+            host.forgetRemovals()
+        }
+        val followed = accountFeeds.orEmpty()
+        val lacking = host.local().feeds.map { feed -> feed.id }.filterTo(HashSet()) { id -> id !in followed }
+        if (last != account && lacking.isNotEmpty()) {
+            host.renewFeeds(lacking)
+        }
+        synchronized(changesLock) {
+            if (uid == account && undecided) {
+                begin(account, emptyList())
+            }
+        }
+        report()
+    }
+
+    /** Finish a sign-out the app was closed in the middle of; who is signed in after it. */
+    private suspend fun finishSignOut(heard: AuthState): AuthState {
+        val same = heard.uid == dueSignOut.account
+        if (same) {
+            signOutOfAuth()
+        }
+        dueSignOut.signedOut()
+        return if (same) AuthState(known = true) else heard
+    }
+
+    /** Read which feeds the account follows, trying until it works, then ask or sync. */
+    private fun readAccount(account: String) {
+        reading = scope.launch {
+            var followed: Set<String>? = null
+            while (followed == null) {
+                try {
+                    followed = backend.storeFor(account).followedFeeds()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    logger.log(Level.FINE, "could not read the account's feeds", failure)
+                    readFailed = true
+                    report()
+                    awaitRetry(backend.online, timing.retryMs)
+                }
+            }
+            synchronized(changesLock) {
+                if (uid == account && undecided) {
+                    readFailed = false
+                    accountFeeds = followed
+                }
+            }
+            decide()
+        }
+    }
+
+    // This device's feeds the account lacks; 0 for an account with none at all, which takes them without asking.
+    private fun missingFeeds(): Int {
+        val followed = accountFeeds.orEmpty()
+        return if (followed.isEmpty()) 0 else host.local().feeds.count { feed -> feed.id !in followed }
+    }
+
+    /** Sync the account when it lacks none of this device's feeds, else show how many it lacks. */
+    private suspend fun decide() {
+        val account = uid
+        if (undecided && account != null && accountFeeds != null && missingFeeds() == 0 && answering.compareAndSet(false, true)) {
+            try {
+                join(account)
+            } finally {
+                answered(account)
+            }
+        } else {
+            report()
+        }
+    }
+
+    /** Note that joining [account] is over; another one that signed in meanwhile was held up by it. */
+    private suspend fun answered(account: String) {
+        answering.set(false)
+        if (uid != account) {
+            decide()
+        } else {
+            report()
+        }
+    }
+
+    // Called with changesLock held.
     private fun begin(account: String, changes: List<LocalChange>) {
+        undecided = false
+        if (preferences.get(ACCOUNT_KEY) != account) {
+            // progress saved for it earlier says nothing about what this device holds now
+            forgetProgress(preferences, account)
+        }
+        dueSignOut.finished()
         preferences.set(ACCOUNT_KEY, account)
         val started = Session(backend.storeFor(account), account, host, preferences, scope, backend.online, clock, ::report, timing)
         session = started
@@ -293,10 +468,12 @@ class SyncEngine(
             SyncStatus.Connecting
         } else if (known.uid == null) {
             SyncStatus.Off
-        } else if (waiting) {
+        } else if (undecided && accountFeeds != null) {
             SyncStatus.Waiting
         } else if (!backend.online.value) {
             SyncStatus.Offline
+        } else if (undecided) {
+            if (readFailed) SyncStatus.Error else SyncStatus.Connecting
         } else if (current?.failed == true) {
             SyncStatus.Error
         } else if (current?.busy == true) {
@@ -322,13 +499,17 @@ class SyncEngine(
                     name = if (known.uid == null) "" else known.name,
                     providers = if (known.uid == null) emptySet() else known.providers,
                 ),
+                undecided = undecided,
+                missingFeeds = if (undecided) missingFeeds() else 0,
             )
         }
     }
 
-    /** Sign in with [provider] and start syncing. */
+    /** Sign in with [provider] and start syncing; ignored while signing out. */
     fun signIn(provider: AccountProvider) {
-        attemptSignIn { auth.signIn(provider) }
+        if (!leaving.get()) {
+            attemptSignIn { auth.signIn(provider) }
+        }
     }
 
     private fun attemptSignIn(attempt: suspend () -> SignInResult) {
@@ -406,64 +587,183 @@ class SyncEngine(
         }
     }
 
-    /** With a different account waiting, replace this device's data with that account's, and sync it. */
+    /** Asked about feeds the account lacks, add them to it: merge what this device holds with the account, and sync. */
+    fun addLocal() {
+        answer {}
+    }
+
+    /** Asked about feeds the account lacks, replace this device's data with the account's, and sync it. */
     fun replaceLocal() {
+        answer { host.clear() }
+    }
+
+    /** Carry out the person's answer about this device's feeds: [change] what is stored, then sync. */
+    private fun answer(change: suspend () -> Unit) {
         val account = uid
         // taken at once, so a second tap does nothing
-        if (waiting && account != null && replacing.compareAndSet(false, true)) {
+        if (undecided && accountFeeds != null && account != null && answering.compareAndSet(false, true)) {
             scope.launch {
                 try {
-                    host.clear()
-                    waiting = false
-                    // this account's saved progress belonged to data that is gone now; a retention pass still has to finish
-                    forgetProgress(preferences, account)
-                    // the account may have signed out meanwhile
-                    if (uid == account && session == null) {
-                        synchronized(changesLock) { begin(account, emptyList()) }
-                    }
+                    change()
+                    join(account)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
                     // still waiting, so the person can try again
-                    logger.log(Level.WARNING, "could not replace this device's data", failure)
+                    logger.log(Level.WARNING, "could not change this device's data", failure)
                 } finally {
-                    replacing.set(false)
+                    answered(account)
+                }
+            }
+        }
+    }
+
+    /** Before the account syncs, sign out of it again; this device keeps everything and the account gets nothing. */
+    fun cancelSignIn() {
+        if (undecided) {
+            scope.launch {
+                signOutOfAuth()
+                report()
+            }
+        }
+    }
+
+    /**
+     * Sign out and clear this device, after sending what is queued and
+     * waiting a few seconds for everything to reach the account, which takes
+     * it only while signed in. If it does not, the account stays signed in
+     * and [SyncUi.unsent] asks: [staySignedIn] or [signOutAnyway].
+     */
+    fun signOut() {
+        signOut { account, current ->
+            val sent = current == null || endOnceSent(account, current)
+            if (!sent && uid == account) {
+                mutableUi.update { state -> state.copy(unsent = true) }
+            }
+            sent
+        }
+    }
+
+    /** Asked about unsent changes, carry on syncing. */
+    fun staySignedIn() {
+        mutableUi.update { current -> current.copy(unsent = false) }
+    }
+
+    /** Asked about unsent changes, sign out and clear this device, losing them. */
+    fun signOutAnyway() {
+        if (mutableUi.value.unsent) {
+            signOut { account, _ ->
+                synchronized(changesLock) {
+                    val same = uid == account
+                    if (same) {
+                        session = null
+                    }
+                    same
+                }
+            }
+        }
+    }
+
+    /** Sign out and clear this device if [end], given the account and its session, has ended that session. */
+    private fun signOut(end: suspend (String, Session?) -> Boolean) {
+        val account = uid
+        if (account != null && !undecided && !mutableUi.value.deleting && leaving.compareAndSet(false, true)) {
+            mutableUi.update { current -> current.copy(signingOut = true, unsent = false) }
+            scope.launch {
+                try {
+                    val current = session
+                    if (end(account, current)) {
+                        current?.stopAndJoin()
+                        leave(account)
+                    }
+                } finally {
+                    leaving.set(false)
+                    mutableUi.update { current -> current.copy(signingOut = false) }
                     report()
                 }
             }
         }
     }
 
-    /**
-     * Sign out after sending what is queued, waiting a few seconds when online
-     * for it to reach the server, which takes it only while signed in;
-     * everything stays on this device.
-     */
-    fun signOut() {
-        waiting = false
-        val account = uid
-        session?.flushNow()
-        session?.stop()
-        session = null
-        scope.launch {
-            try {
-                if (account != null && backend.online.value) {
-                    awaitPendingWrites(account)
+    /** End [current] once everything has reached the account; false, with it still syncing, when that takes too long. */
+    private suspend fun endOnceSent(account: String, current: Session): Boolean =
+        withTimeoutOrNull(SIGN_OUT_WAIT_MS) {
+            var ended = false
+            // the sign-in may end by itself meanwhile
+            while (!ended && session === current) {
+                current.resend()
+                ended = current.sent && writesLanded(account) && endIfSent(current)
+                if (!ended) {
+                    delay(SENT_CHECK_MS)
                 }
-                auth.signOut()
-            } finally {
-                report()
             }
-        }
-    }
+            ended
+        } ?: false
 
-    private suspend fun awaitPendingWrites(account: String) {
+    // Under the lock changes are queued with, so none made since the last look is lost.
+    private fun endIfSent(current: Session): Boolean =
+        synchronized(changesLock) {
+            val ends = session === current && current.sent
+            if (ends) {
+                session = null
+            }
+            ends
+        }
+
+    /** Wait for the writes handed to the store, in earlier runs of the app too, to reach the account; false when that fails. */
+    private suspend fun writesLanded(account: String): Boolean =
         try {
-            withTimeoutOrNull(SIGN_OUT_WAIT_MS) { backend.storeFor(account).waitForPendingWrites() }
+            backend.storeFor(account).waitForPendingWrites()
+            true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             logger.log(Level.FINE, "pending writes did not finish before signing out", failure)
+            false
+        }
+
+    /** Sign out of [account] and clear this device; cut short, both are finished when the app next starts. */
+    private suspend fun leave(account: String) {
+        dueSignOut.begin(account)
+        signOutOfAuth()
+        try {
+            host.clear()
+            dueSignOut.cleared()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            logger.log(Level.WARNING, "could not clear this device, trying again at the next start", failure)
+        }
+        dueSignOut.signedOut()
+        startClearingSaved()
+    }
+
+    /** Clear the store's saved copy of the account signed out of; one that fails or takes too long is tried again at the next start. */
+    private fun startClearingSaved() {
+        clearingSaved = scope.launch {
+            try {
+                val cleared = withTimeoutOrNull(CLEAR_SAVED_WAIT_MS) {
+                    backend.clearSaved()
+                    true
+                }
+                if (cleared == true) {
+                    dueSignOut.finished()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                logger.log(Level.WARNING, "could not clear the store's saved copy", failure)
+            }
+        }
+    }
+
+    private suspend fun signOutOfAuth() {
+        try {
+            auth.signOut()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            logger.log(Level.WARNING, "could not sign out", failure)
         }
     }
 
@@ -476,7 +776,7 @@ class SyncEngine(
      */
     fun deleteAccount() {
         val account = uid
-        if (account != null) {
+        if (account != null && !leaving.get()) {
             mutableUi.update { current -> current.copy(deleting = true, deleteFailed = false, appleStillListed = false) }
             scope.launch {
                 try {
@@ -488,9 +788,11 @@ class SyncEngine(
                         val forgotten = emptyAccount(account, provider)
                         if (preferences.get(ACCOUNT_KEY) == account) {
                             preferences.set(ACCOUNT_KEY, null)
+                            // made under this account, so not for the next one
+                            host.forgetRemovals()
                         }
                         mutableUi.update { current -> current.copy(appleStillListed = !forgotten) }
-                        signOutAfterDelete()
+                        signOutOfAuth()
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -515,9 +817,9 @@ class SyncEngine(
      */
     private suspend fun emptyAccount(account: String, confirmedWith: AccountProvider): Boolean {
         var emptied = false
-        val wasWaiting = waiting
+        val wasUndecided = undecided
         synchronized(changesLock) {
-            waiting = false
+            undecided = false
             // nothing may be written back while the account is emptied
             session?.stop()
             session = null
@@ -542,14 +844,14 @@ class SyncEngine(
                 heldForDelete = null
                 // still signed in with the account intact: carry on syncing, so the status stays true
                 if (!emptied && uid == account && session == null) {
-                    waiting = wasWaiting
-                    if (!waiting) {
+                    undecided = wasUndecided
+                    if (!undecided) {
                         begin(account, held)
                     }
                 }
             }
             if (emptied) {
-                signOutAfterDelete()
+                signOutOfAuth()
             }
             throw failure
         }
@@ -568,16 +870,6 @@ class SyncEngine(
             logger.log(Level.WARNING, "could not revoke the Apple sign-in", failure)
             false
         }
-
-    private suspend fun signOutAfterDelete() {
-        try {
-            auth.signOut()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            logger.log(Level.WARNING, "could not sign out after deleting", failure)
-        }
-    }
 
     /** Choose how long the signed-in account keeps entries; ignored when signed out. */
     fun setRetention(retention: RetentionDays) {
@@ -600,6 +892,10 @@ class SyncEngine(
                 session?.queue(change)
             }
         }
+        // the question names how many feeds the account lacks
+        if (undecided && (change.feeds.isNotEmpty() || change.removedFeeds.isNotEmpty())) {
+            scope.launch { decide() }
+        }
     }
 
     override fun restoreBody(hash: String, text: String) {
@@ -608,7 +904,7 @@ class SyncEngine(
 
     override suspend fun fetchBody(hash: String): String {
         val account = uid
-        val text = if (account != null && hash.isNotEmpty() && !waiting) {
+        val text = if (account != null && hash.isNotEmpty() && !undecided) {
             try {
                 backend.storeFor(account).readBody(hash)
             } catch (cancelled: CancellationException) {

@@ -2,6 +2,7 @@
   Signs in with one provider, in its own colors and with its own logo. Apple's is
   black on light and white on dark, its artwork as tall as the button and its
   title 43% of that height, as Apple's guidelines ask; Google's is the same size.
+  It takes taps 4 pixels above and below what is drawn.
 -->
 <script lang="ts">
   import { copy } from "#lib/copy.ts";
@@ -27,10 +28,10 @@
 
 <button
   type="button"
-  class="flex h-11 w-full max-w-sm items-center rounded-lg pr-10 pl-2 text-[19px] font-medium whitespace-nowrap transition-colors disabled:cursor-default disabled:opacity-60 {provider ===
+  class="relative flex h-9 w-49 shrink-0 items-center rounded-lg pr-3 text-[15.5px] font-medium whitespace-nowrap transition-colors after:absolute after:inset-x-0 after:top-1/2 after:h-11 after:-translate-y-1/2 disabled:cursor-default disabled:opacity-60 {provider ===
   "apple.com"
-    ? "bg-black text-white dark:bg-white dark:text-black"
-    : "border border-line bg-page text-ink hover:bg-side"}"
+    ? "bg-black pl-1 text-white dark:bg-white dark:text-black"
+    : "border border-line gap-1.25 bg-page pl-2 text-ink hover:bg-side"}"
   {disabled}
   onpointerenter={onpreload}
   onfocus={onpreload}
@@ -38,9 +39,9 @@
 >
   {#if provider === "apple.com"}
     <AppleLogo />
-    <span class="flex-1 text-center">{copy.syncContinueApple}</span>
+    <span>{copy.syncContinueApple}</span>
   {:else}
-    <span class="flex w-[31px] shrink-0 justify-center"><GoogleMark /></span>
-    <span class="flex-1 text-center">{copy.syncContinueGoogle}</span>
+    <GoogleMark />
+    <span>{copy.syncContinueGoogle}</span>
   {/if}
 </button>

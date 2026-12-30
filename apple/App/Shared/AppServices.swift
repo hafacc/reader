@@ -100,6 +100,8 @@ final class AppServices {
     #endif
     let model = ReaderModel(
       store: store, preferences: preferences, fetcher: HttpFeedFetcher(),
+      // the app ended while signing out, before this device was cleared
+      clearFirst: DeviceSyncPreferences().get(clearKey) != nil,
       onBackgroundWork: onBackgroundWork,
       savingData: { network.savesData },
       online: { network.isOnline })

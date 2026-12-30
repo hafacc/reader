@@ -20,7 +20,7 @@ public enum SyncStatus: Sendable, Equatable {
   /// A read or write failed.
   case error
 
-  /// A different account than last time signed in; waits for the person to choose.
+  /// Signed in, but this device has feeds the account lacks; waits for the person to choose.
   case waiting
 }
 
@@ -177,15 +177,15 @@ public protocol SyncHost: AnyObject {
   /// An entry's stored body; empty when there is none.
   func body(entryId: String) async throws -> String
 
-  /// Remove everything stored on this device, before another account's data comes in.
+  /// Remove everything stored on this device, as at sign-out; work already running saves nothing
+  /// after it. Throws when the stored data could not be removed.
   func clear() async throws
-}
 
-/// Whether this device holds anything of an account's: feeds, entries, settings, or removals,
-/// which would otherwise be sent to another account.
-public func hasLocalData(_ local: LocalData) -> Bool {
-  !local.feeds.isEmpty || !local.entries.isEmpty || !local.settings.isEmpty
-    || !local.tombstones.isEmpty
+  /// Forget what was removed here, so removals made under one account are not sent to another.
+  func forgetRemovals() async
+
+  /// Mark these feeds as changed now, so an older removal in the account does not win over them.
+  func renewFeeds(_ ids: Set<String>) async
 }
 
 /// What the reader tells sync about changes made here; does nothing while signed out.

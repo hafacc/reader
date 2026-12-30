@@ -70,6 +70,7 @@ import {
 } from "./reading-font.ts";
 import { excerpt, plainBody, sanitize } from "./sanitize.ts";
 import { bodyHash } from "./sync/bodies.ts";
+import { CLEARING_LOCK, finishClearing } from "./sync/clearing.ts";
 import { bodyMayBeGone } from "./sync/documents.ts";
 import type { LocalData, RemoteChange } from "./sync/host.ts";
 import { FEED_TOMBSTONE, SETTINGS_TOMBSTONE } from "./sync/merge.ts";
@@ -523,6 +524,9 @@ export class Reader {
     apply: (change): Promise<void> => this.applyRemote(change),
     body: (id): Promise<string> => this.storedBody(id),
     clear: (): Promise<void> => this.clearLocal(),
+    forgetRemovals: (): Promise<void> => this.forgetRemovals(),
+    renewFeeds: (ids): Promise<void> => this.renewFeeds(ids),
+    tellTabs: (kind): void => this.tabs?.tell({ kind }),
   });
 
   private db: Database | undefined;
@@ -543,6 +547,8 @@ export class Reader {
   /** When each removed feed or setting was removed, by tombstone key. */
   private tombstones = new Map<string, number>();
   private draining: Promise<void> | undefined;
+  /** Whether the extension has yet to forget the feeds cleared from this device. */
+  private untold: boolean | undefined;
   private gateTimer: ReturnType<typeof setTimeout> | undefined;
   /** The `connect` under way, shared by every call that starts while it runs. */
   private connecting: Promise<void> | undefined;
@@ -1067,6 +1073,11 @@ export class Reader {
     askToPersist();
     try {
       this.db = await Database.open();
+      // another tab may be clearing it now, or a sign-out may have been cut short before it was
+      await inTurn(
+        () => finishClearing(() => this.clearLocal()),
+        CLEARING_LOCK,
+      );
       const stored = await this.db.loadAll();
       this.feeds = stored.feeds;
       this.entries = stored.entries;
@@ -1098,9 +1109,21 @@ export class Reader {
   private async hearTab(news: TabNews): Promise<void> {
     if (news.kind === "lists") {
       await this.takeLists();
+    } else if (news.kind === "send") {
+      this.sync.sendNow();
+    } else if (news.kind === "reopen") {
+      this.reopen();
     } else {
       await this.takeEntries((await this.db?.entriesWith(news.ids)) ?? []);
     }
+  }
+
+  /** Stop at once, so nothing more is stored or sent from here, and open again. */
+  private reopen(): void {
+    this.tabs?.close();
+    this.db?.close();
+    this.sync.dispose();
+    location.reload();
   }
 
   /** Bring the feeds up to date with the ones stored, which another tab may have changed. */
@@ -2022,7 +2045,8 @@ export class Reader {
     let html = await this.storedBody(entry.id);
     if (html === "" && entry.bodyHash !== "") {
       html = await this.sync.fetchBody(entry.bodyHash);
-      if (html !== "") {
+      // the device may have been cleared while it came
+      if (html !== "" && this.entries.some(({ id }) => id === entry.id)) {
         await this.keepBody(entry.id, html);
       }
     }
@@ -2225,7 +2249,6 @@ export class Reader {
   /** Remove every feed, entry, body, setting and tombstone on this device. */
   private async clearLocal(): Promise<void> {
     await this.db?.clear();
-    this.tabs?.tell({ kind: "lists" });
     this.memoryBodies.clear();
     this.keptUnread.clear();
     this.currentId = "";
@@ -2242,7 +2265,25 @@ export class Reader {
     this.frozenList = undefined;
     this.select({ kind: "all" });
     this.freezeOrder();
+    this.untold = true;
     await this.trackFeeds();
+  }
+
+  /** Forget everything removed here, in the other tabs too. */
+  private async forgetRemovals(): Promise<void> {
+    await this.forget([...this.tombstones.keys()]);
+    this.tabs?.tell({ kind: "lists" });
+  }
+
+  /** Mark feeds as changed now, in the other tabs too, without sending them. */
+  private async renewFeeds(ids: readonly string[]): Promise<void> {
+    const now = Date.now();
+    const renewed = this.feeds.filter((feed) => ids.includes(feed.id));
+    for (const feed of renewed) {
+      feed.updatedAt = now;
+    }
+    await this.patchStored(renewed, ["updatedAt"]);
+    this.tabs?.tell({ kind: "lists" });
   }
 
   /** Save the fields the person changed of these feeds, and send them. */
@@ -2906,7 +2947,12 @@ export class Reader {
       }));
     for (const message of trackMessages(feeds, firstChecks)) {
       // biome-ignore lint/performance/noAwaitInLoops: each message replaces the list the last one sent, so they go in order
-      await this.extension.send({ type: "track", feeds: message });
+      await this.extension.send(
+        this.untold === true
+          ? { type: "track", feeds: message, forget: true }
+          : { type: "track", feeds: message },
+      );
     }
+    this.untold = false;
   }
 }

@@ -1,4 +1,4 @@
-import { FirebaseError, initializeApp } from "firebase/app";
+import { type FirebaseApp, FirebaseError, initializeApp } from "firebase/app";
 import {
   type Auth,
   browserLocalPersistence,
@@ -20,6 +20,7 @@ import {
 } from "firebase/auth";
 import {
   type CollectionReference,
+  clearIndexedDbPersistence,
   collection,
   type DocumentData,
   type DocumentReference,
@@ -45,6 +46,7 @@ import {
   setDoc,
   startAfter,
   Timestamp,
+  terminate,
   type Unsubscribe,
   type WriteBatch,
   waitForPendingWrites,
@@ -53,6 +55,7 @@ import {
 } from "firebase/firestore";
 import type { DeletionBackend } from "../account-deletion.svelte.ts";
 import type { FirebaseSettings } from "../config.ts";
+import { inTurn } from "../tabs.ts";
 import type { Entry } from "../types.ts";
 import {
   type AccountDetails,
@@ -61,6 +64,15 @@ import {
   confirmingProvider,
 } from "./accounts.ts";
 import { BODIES, matches, shareable } from "./bodies.ts";
+import {
+  CLEARING_LOCK,
+  clearDevice,
+  clearingStep,
+  lastAccount,
+  rememberAccount,
+  rememberDeleted,
+  setClearingStep,
+} from "./clearing.ts";
 import {
   ACCOUNT_SETTINGS_ID,
   type AccountDocument,
@@ -89,7 +101,6 @@ import { Health } from "./health.ts";
 import {
   emptyChange,
   hasChanges,
-  hasLocalData,
   type LocalChange,
   type RemoteChange,
   type SyncHost,
@@ -119,9 +130,10 @@ import {
 } from "./paging.ts";
 import { type ExpiryRow, RetentionPass } from "./retention.ts";
 import {
-  ACCOUNT_KEY,
+  forgetAllStates,
   listenFrom,
-  needsChoice,
+  missingFeeds,
+  mustCompare,
   parseState,
   pendingToSave,
   type SyncState,
@@ -139,8 +151,18 @@ const OLDER_PAUSE_MS = 2000;
 const OVERLAP_MS = 10 * 60 * 1000;
 /** The collections under `users/{uid}` that hold an account's data. */
 const ACCOUNT_COLLECTIONS = ["subscriptions", "entries", "settings"];
-/** Longest wait at sign-out for written changes to reach the account. */
+/** Longest wait at sign-out for everything here to reach the account. */
 const SIGN_OUT_WAIT_MS = 5000;
+/** The same with no network, when only what is already sent can count. */
+const OFFLINE_WAIT_MS = 1000;
+/** Time given at sign-out to the other tabs to save what they have to send, and between looks at what is left. */
+const SENDING_PAUSE_MS = 250;
+/** Longest wait for Firestore's own copy to be deleted, which a tab that does not close it could hold up. */
+const CACHE_WAIT_MS = 5000;
+/** Uploaded bodies between saves of which are left, since a long list takes time to save. */
+const BODY_SAVE_EVERY = 20;
+/** The Web Lock held while Firestore's own copy is deleted. */
+const CACHE_LOCK = "h-reader:cache";
 
 /** How a sign-in attempt ended. */
 export type SignInResult = "signed-in" | "closed" | "blocked" | "email-in-use";
@@ -156,6 +178,9 @@ export type ConnectResult =
 /** How deleting an account ended: "apple-listed" when it is deleted but Apple could not be told to forget the app. */
 export type DeleteResult = "deleted" | "apple-listed" | "closed" | "blocked";
 
+/** How a press on Sign out ended: "unsent" when it changed nothing, since signing out would lose what the account does not have yet. */
+export type SignOutResult = "signed-out" | "unsent";
+
 /** The signed-in sync engine the app drives. */
 export interface Engine {
   /** Sign in with a provider in a pop-up window. */
@@ -164,10 +189,19 @@ export interface Engine {
   connect: (provider: AccountProvider) => Promise<ConnectResult>;
   /** Read the account again, as when another device may have connected a sign-in. */
   refresh: () => Promise<void>;
-  /** With a different account waiting: replace this device's data with that account's, and sync it. */
+  /** Asked about feeds the account lacks: add them and everything else here to it, and sync. */
+  addLocal: () => Promise<void>;
+  /** Asked about feeds the account lacks: replace this device's data with the account's, and sync. */
   replaceLocal: () => Promise<void>;
-  /** Sign out; data on this device stays. */
-  signOut: () => Promise<void>;
+  /** Before the device's feeds have joined the account: sign out, with everything on this device as it was. */
+  cancelSignIn: () => Promise<void>;
+  /**
+   * Send what is left, sign out and clear this device. When something has not
+   * reached the account in time, nothing changes, unless `anyway`.
+   */
+  signOut: (anyway: boolean) => Promise<SignOutResult>;
+  /** Send what waits now, as when another tab is about to sign out. */
+  sendNow: () => void;
   /**
    * Delete the signed-in account: its feeds, entries and settings in
    * Firestore, this device's sync progress for it, Apple's grant to the app
@@ -193,12 +227,15 @@ function sleep(milliseconds: number): Promise<void> {
   });
 }
 
-/** Wait for a task, but no longer than a limit; its failure is not waited on either. */
-async function within(
-  task: Promise<void>,
-  milliseconds: number,
-): Promise<void> {
-  await Promise.race([task.catch(() => undefined), sleep(milliseconds)]);
+/** Wait for a task, but no longer than a limit; whether it succeeded in that time. */
+function within(task: Promise<void>, milliseconds: number): Promise<boolean> {
+  return Promise.race([
+    task.then(
+      () => true,
+      () => false,
+    ),
+    sleep(milliseconds).then(() => false),
+  ]);
 }
 
 /** Resolve when the browser is back online, or after the retry wait. */
@@ -283,10 +320,17 @@ class Session {
   private readonly state: SyncState;
   /** The entries to upload as this tab last saved them. */
   private savedPending: readonly string[];
+  /** The entries whose bodies are to upload as this tab last saved them. */
+  private savedBodies: readonly string[];
   private readonly stops: Unsubscribe[] = [];
   private readonly outbox = new Outbox();
+  /** Hashes of bodies looked up or being uploaded in this session. */
   private readonly checkedBodies = new Set<string>();
+  /** Hashes of bodies known to be in the account. */
+  private readonly sharedBodies = new Set<string>();
   private bodyQueue: Promise<void> = Promise.resolve();
+  /** Changes from the account being stored on the device. */
+  private readonly storing = new Set<Promise<void>>();
   /** Listener snapshots, handled one at a time in the order they came. */
   private handling: Promise<void> = Promise.resolve();
   /** Set when an entry snapshot failed to store; the saved cursor then stays where it was until the listener starts again. */
@@ -299,6 +343,8 @@ class Session {
   private settingsReconciled: boolean;
   private stopped: boolean;
   private outstanding: number;
+  /** Unsubscribed feeds whose entries in the account are still to be deleted. */
+  private dropping: number;
   private merging: boolean;
   /** The account's retention and the pass applying it. */
   private readonly retentionPass: RetentionPass;
@@ -314,6 +360,8 @@ class Session {
   private entriesIn: boolean;
   /** Whether the first pass has stored the recent window of entries. */
   private recentIn: boolean;
+  /** Whether the first pass had finished before this session, so what this device had is in the account. */
+  private readonly joinedBefore: boolean;
 
   constructor(
     db: Firestore,
@@ -327,10 +375,13 @@ class Session {
     this.onStatus = onStatus;
     this.state = parseState(this.loadState());
     this.savedPending = this.state.pending;
+    this.savedBodies = this.state.bodies;
+    this.joinedBefore = this.state.merged;
     this.subscriptionsReconciled = false;
     this.settingsReconciled = false;
     this.stopped = false;
     this.outstanding = 0;
+    this.dropping = 0;
     this.merging = false;
     this.retentionPass = new RetentionPass(
       this.state,
@@ -401,6 +452,67 @@ class Session {
     this.listenEntries();
     this.mergeAll().catch((error: unknown) => this.failRead(error));
     this.retryCreates();
+    this.retryBodies();
+  }
+
+  /**
+   * Send everything this device has for the account, what other tabs left
+   * included, and wait for it to land; whether all of it had, still true as
+   * this resolves.
+   */
+  async sendAll(): Promise<boolean> {
+    const end =
+      Date.now() + (navigator.onLine ? SIGN_OUT_WAIT_MS : OFFLINE_WAIT_MS);
+    this.flushNow();
+    // the other tabs were just asked to send theirs
+    await sleep(SENDING_PAUSE_MS);
+    this.takeSaved();
+    this.retryCreates();
+    this.retryBodies();
+    let sent = false;
+    while (!(sent || this.stopped) && Date.now() < end) {
+      this.flushNow();
+      // biome-ignore lint/performance/noAwaitInLoops: looks again until nothing is left or the time is up
+      await within(this.handling, end - Date.now());
+      const landed = await within(
+        waitForPendingWrites(this.db),
+        end - Date.now(),
+      );
+      sent = landed && this.nothingLeft;
+      if (!sent) {
+        await sleep(SENDING_PAUSE_MS);
+      }
+    }
+    return sent;
+  }
+
+  /** Whether this tab knows of nothing the account lacks, apart from writes Firestore itself still holds. */
+  private get nothingLeft(): boolean {
+    return (
+      !(this.stopped || this.outbox.hasQueued) &&
+      this.state.merged &&
+      (this.joinedBefore || this.settingsIn) &&
+      this.outstanding + this.dropping === 0 &&
+      this.creating === undefined &&
+      this.state.pending.length === 0 &&
+      this.state.bodies.length === 0
+    );
+  }
+
+  /** Take over the uploads other tabs saved as still to do, some of them perhaps closed since. */
+  private takeSaved(): void {
+    const saved = parseState(this.loadState());
+    this.state.pending = pendingToSave(
+      saved.pending,
+      this.savedPending,
+      this.state.pending,
+    );
+    this.state.bodies = pendingToSave(
+      saved.bodies,
+      this.savedBodies,
+      this.state.bodies,
+    );
+    this.saveState();
   }
 
   /**
@@ -491,9 +603,9 @@ class Session {
   }
 
   /**
-   * Stop listening. With `forget`, as at sign-out, this account's progress on
-   * this device goes too, all but an unfinished retention pass, which the
-   * next session for the account finishes.
+   * Stop listening. With `forget`, as when the sign-in ends, this account's
+   * progress on this device goes too, all but what the next session for the
+   * account would not find by itself (see `stateAfterStop`).
    */
   stop(forget: boolean): void {
     this.stopped = true;
@@ -505,16 +617,7 @@ class Session {
     // a first pass still waiting on the subscriptions ends now rather than holding this session
     this.subscriptionsReady.resolve();
     if (forget) {
-      const kept = stateAfterStop(this.state);
-      try {
-        if (kept === undefined) {
-          localStorage.removeItem(stateKey(this.uid));
-        } else {
-          localStorage.setItem(stateKey(this.uid), JSON.stringify(kept));
-        }
-      } catch {
-        // storage can be blocked; nothing was saved then
-      }
+      restartProgress(this.uid, this.state);
     }
   }
 
@@ -582,11 +685,7 @@ class Session {
   }
 
   private loadState(): string | null {
-    try {
-      return localStorage.getItem(stateKey(this.uid));
-    } catch {
-      return null;
-    }
+    return savedState(this.uid);
   }
 
   private saveState(): void {
@@ -602,11 +701,23 @@ class Session {
         this.savedPending,
         this.state.pending,
       );
-      this.savedPending = this.state.pending;
-      localStorage.setItem(
-        stateKey(this.uid),
-        JSON.stringify({ ...this.state, pending }),
+      const bodies = pendingToSave(
+        saved.bodies,
+        this.savedBodies,
+        this.state.bodies,
       );
+      this.savedPending = this.state.pending;
+      this.savedBodies = this.state.bodies;
+      const progress = { ...this.state, pending, bodies };
+      try {
+        localStorage.setItem(stateKey(this.uid), JSON.stringify(progress));
+      } catch {
+        // a very long list may not fit; the rest matters more
+        localStorage.setItem(
+          stateKey(this.uid),
+          JSON.stringify({ ...progress, bodies: [] }),
+        );
+      }
     } catch {
       // storage can be blocked; progress is then redone next time
     }
@@ -924,8 +1035,19 @@ class Session {
 
   private async applyRemote(change: RemoteChange): Promise<void> {
     if (hasChanges(change) && !this.stopped) {
-      await this.host.apply(change);
+      const stored = this.host.apply(change);
+      this.storing.add(stored);
+      try {
+        await stored;
+      } finally {
+        this.storing.delete(stored);
+      }
     }
+  }
+
+  /** Once stopped: wait for what is still being stored here, after which this session stores nothing more. */
+  async stored(): Promise<void> {
+    await Promise.allSettled(this.storing);
   }
 
   /**
@@ -1100,15 +1222,51 @@ class Session {
           merge: false,
         })),
       );
-      for (const entry of group) {
-        this.shareBody(entry);
+      this.shareBodies(group);
+    }
+  }
+
+  /** Upload entries' bodies the account does not have yet, one at a time; remembered until each is there. */
+  private shareBodies(entries: readonly Entry[]): void {
+    const unshared = entries.filter(
+      ({ bodyHash }) => bodyHash !== "" && !this.checkedBodies.has(bodyHash),
+    );
+    if (unshared.length > 0) {
+      this.state.bodies = [
+        ...new Set([...this.state.bodies, ...unshared.map(({ id }) => id)]),
+      ];
+      this.saveState();
+      this.retryBodies();
+    }
+  }
+
+  /** Try again to upload the bodies still to do, as when back online. */
+  retryBodies(): void {
+    if (this.state.bodies.length > 0 && !this.stopped) {
+      const entries = new Map(
+        this.host.local().entries.map((entry) => [entry.id, entry]),
+      );
+      for (const id of this.state.bodies) {
+        const hash = entries.get(id)?.bodyHash ?? "";
+        if (hash === "" || this.sharedBodies.has(hash)) {
+          this.bodyDone(id);
+        } else {
+          this.uploadIfMissing(
+            hash,
+            () => this.host.body(id),
+            () => this.bodyDone(id),
+          );
+        }
       }
     }
   }
 
-  /** Upload an entry's body unless the account already has it; one at a time. */
-  private shareBody(entry: Entry): void {
-    this.uploadIfMissing(entry.bodyHash, () => this.host.body(entry.id));
+  private bodyDone(id: string): void {
+    this.state.bodies = this.state.bodies.filter((other) => other !== id);
+    // one saved as still to do is only looked up again
+    if (this.state.bodies.length % BODY_SAVE_EVERY === 0) {
+      this.saveState();
+    }
   }
 
   /**
@@ -1117,39 +1275,66 @@ class Session {
    * once a session per hash.
    */
   restoreBody(hash: string, text: string): void {
-    this.uploadIfMissing(hash, () => Promise.resolve(text));
+    this.uploadIfMissing(
+      hash,
+      () => Promise.resolve(text),
+      () => undefined,
+    );
   }
 
   /** Note a body just downloaded, so it is not looked up again this session. */
   bodyPresent(hash: string): void {
     this.checkedBodies.add(hash);
+    this.sharedBodies.add(hash);
   }
 
-  /** Look a body up by hash and upload this device's text when the account lacks it; one at a time. */
-  private uploadIfMissing(hash: string, text: () => Promise<string>): void {
+  /** Look a body up by hash and upload this device's text when the account lacks it; one at a time. `done` runs once nothing is left to upload. */
+  private uploadIfMissing(
+    hash: string,
+    text: () => Promise<string>,
+    done: () => void,
+  ): void {
     if (hash !== "" && !this.checkedBodies.has(hash)) {
       this.checkedBodies.add(hash);
       this.bodyQueue = this.bodyQueue
         .then(async () => {
-          const ref = doc(this.db, BODIES, hash);
-          const existing = await getDocFromServer(ref);
-          if (!existing.exists()) {
-            const body = await text();
-            if (shareable(body) && (await matches(hash, body))) {
-              const expireAt = bodyExpiry(this.retention, Date.now());
-              await setDoc(
-                ref,
-                expireAt === undefined
-                  ? { text: body }
-                  : { text: body, expireAt: Timestamp.fromMillis(expireAt) },
-              );
-            }
+          // the rest of a long queue goes with the session
+          if (!this.stopped) {
+            await this.uploadBody(hash, text);
+            this.sharedBodies.add(hash);
+            done();
           }
         })
         .catch((error: unknown) => {
-          this.checkedBodies.delete(hash);
+          if (isRefused(error)) {
+            // no retry fixes it
+            done();
+          } else {
+            this.checkedBodies.delete(hash);
+          }
           console.debug("Reader sync: body upload failed", error);
         });
+    }
+  }
+
+  /** Create a body in the account unless it is there, or this device has no text for it to keep. */
+  private async uploadBody(
+    hash: string,
+    text: () => Promise<string>,
+  ): Promise<void> {
+    const ref = doc(this.db, BODIES, hash);
+    const existing = await getDocFromServer(ref);
+    if (!existing.exists()) {
+      const body = await text();
+      if (shareable(body) && (await matches(hash, body))) {
+        const expireAt = bodyExpiry(this.retention, Date.now());
+        await setDoc(
+          ref,
+          expireAt === undefined
+            ? { text: body }
+            : { text: body, expireAt: Timestamp.fromMillis(expireAt) },
+        );
+      }
     }
   }
 
@@ -1315,6 +1500,7 @@ class Session {
 
   /** Delete the account's entries of an unsubscribed feed, listed by the server rather than the cache. */
   private dropRemoteEntries(feedId: string): void {
+    this.dropping += 1;
     this.retrying(async () => {
       // subscribed again meanwhile: its entries are wanted after all
       if (this.host.local().tombstones.has(`${FEED_TOMBSTONE}${feedId}`)) {
@@ -1331,7 +1517,11 @@ class Session {
           }),
         );
       }
-    }).catch((error: unknown) => this.fail(error));
+    })
+      .catch((error: unknown) => this.fail(error))
+      .finally(() => {
+        this.dropping -= 1;
+      });
   }
 }
 
@@ -1404,25 +1594,24 @@ async function deleteAccountData(db: Firestore, uid: string): Promise<void> {
   }
 }
 
-function lastAccount(): string {
+/** An account's progress as saved. */
+function savedState(uid: string): string | null {
   try {
-    return localStorage.getItem(ACCOUNT_KEY) ?? "";
+    return localStorage.getItem(stateKey(uid));
   } catch {
-    return "";
+    return null;
   }
 }
 
-function rememberAccount(uid: string): void {
+/** Have the next session for an account start over, keeping of its progress `state` only what it would not find by itself. */
+function restartProgress(uid: string, state: SyncState): void {
+  const kept = stateAfterStop(state);
   try {
-    localStorage.setItem(ACCOUNT_KEY, uid);
-  } catch {
-    // storage can be blocked; a later different account is then not noticed
-  }
-}
-
-function forgetAccount(): void {
-  try {
-    localStorage.removeItem(ACCOUNT_KEY);
+    if (kept === undefined) {
+      localStorage.removeItem(stateKey(uid));
+    } else {
+      localStorage.setItem(stateKey(uid), JSON.stringify(kept));
+    }
   } catch {
     // storage can be blocked; nothing was saved then
   }
@@ -1594,7 +1783,7 @@ export async function deleteAccountOf(
     try {
       const again = await removeUser(firebase.auth, current);
       if (lastAccount() === current.uid) {
-        forgetAccount();
+        rememberDeleted();
       }
       return (again ?? forgotten) ? "deleted" : "apple-listed";
     } finally {
@@ -1631,8 +1820,8 @@ export function deletionBackend(settings: FirebaseSettings): DeletionBackend {
 /** Firebase's sign-in and database for the page. */
 export interface Services {
   /** Sign-in with Google and Apple. */
-  auth: Auth;
-  /** The account's documents. */
+  readonly auth: Auth;
+  /** The account's documents; replaced once Firestore's own copy of them has been cleared. */
   db: Firestore;
 }
 
@@ -1652,17 +1841,63 @@ export function firebaseServices(settings: FirebaseSettings): Services {
         persistence: [indexedDBLocalPersistence, browserLocalPersistence],
         popupRedirectResolver: browserPopupRedirectResolver,
       }),
-      db: initializeFirestore(app, {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
-      }),
+      db: openFirestore(app),
     };
     if (import.meta.hot !== undefined) {
       import.meta.hot.data["services"] = services;
     }
   }
   return services;
+}
+
+function openFirestore(app: FirebaseApp): Firestore {
+  return initializeFirestore(app, {
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager(),
+    }),
+  });
+}
+
+/** Delete Firestore's own copy of the account on this device, unsent writes included, and open an empty one; whether it could be. */
+async function clearCache(firebase: Services): Promise<boolean> {
+  const old = firebase.db;
+  // stopping it lets go of its database; another tab's lets go when the deletion asks it to
+  const cleared = await within(
+    terminate(old).then(() => clearIndexedDbPersistence(old)),
+    CACHE_WAIT_MS,
+  );
+  firebase.db = openFirestore(old.app);
+  return cleared;
+}
+
+/**
+ * Finish Firebase's part of a sign-out the person asked for, when any is left:
+ * the sign-in itself, if the app was closed before it ended, then Firestore's
+ * own copy of the account. Runs before sync starts and before the delete page
+ * reads who is signed in.
+ */
+export async function finishSignOut(settings: FirebaseSettings): Promise<void> {
+  if (clearingStep() !== "") {
+    await inTurn(async () => {
+      const firebase = firebaseServices(settings);
+      await firebase.auth.authStateReady();
+      const step = clearingStep();
+      if (step === "device" || step === "account") {
+        await signOut(firebase.auth);
+      }
+      // the device's own data is the reader's to clear, which it does as it opens
+      if (step === "account" || step === "cache") {
+        setClearingStep("cache");
+        // once someone has signed in again it holds that account's changes too
+        if (
+          firebase.auth.currentUser !== null ||
+          (await clearCache(firebase))
+        ) {
+          setClearingStep("");
+        }
+      }
+    }, CACHE_LOCK);
+  }
 }
 
 /** What a report says of an account while nobody is signed in. */
@@ -1673,23 +1908,49 @@ const NOBODY: AccountDetails = {
   providers: [],
 };
 
+/** An account that just signed in on a device with feeds it may lack. */
+interface Joining {
+  uid: string;
+  /** The feeds the account follows; undefined until they have been read. */
+  feeds: ReadonlySet<string> | undefined;
+  /** Whether the last try to read them failed. */
+  failed: boolean;
+  /** Whether the person has answered, so a second press does nothing. */
+  answered: boolean;
+}
+
+/** How signing in is going before the account syncs. */
+function joinStatus(joining: Joining): SyncStatus {
+  let current: SyncStatus = "connecting";
+  if (joining.feeds !== undefined && !joining.answered) {
+    current = "waiting";
+  } else if (!navigator.onLine) {
+    current = "offline";
+  } else if (joining.failed) {
+    current = "error";
+  }
+  return current;
+}
+
 /** Start Firebase and follow the signed-in account, reporting status as it changes. */
 export function startFirebase(
   settings: FirebaseSettings,
   host: SyncHost,
   report: (update: SyncReport) => void,
 ): Engine {
-  const { auth, db } = firebaseServices(settings);
+  const firebase = firebaseServices(settings);
+  const { auth } = firebase;
   let session: Session | undefined;
   let user: User | null = null;
   let known = false;
-  // a different account than last time, waiting for the person's choice
-  let waiting = false;
+  // an account not synced yet: nothing is sent or removed until its feeds are read and the person has answered
+  let joining: Joining | undefined;
   // changes made before the first answer about who is signed in
   let early: LocalChange[] = [];
   // changes made while the account is being deleted, sent if that fails
   let heldForDelete: LocalChange[] | undefined;
-  let replacing = false;
+  // Firestore's own copy being cleared after a sign-out, which a new sign-in waits for
+  let clearingCache: Promise<void> = Promise.resolve();
 
   function status(): SyncStatus {
     let current: SyncStatus = "off";
@@ -1697,8 +1958,8 @@ export function startFirebase(
       current = "connecting";
     } else if (user === null) {
       current = "off";
-    } else if (waiting) {
-      current = "waiting";
+    } else if (joining !== undefined) {
+      current = joinStatus(joining);
     } else if (!navigator.onLine) {
       current = "offline";
     } else if (session?.failed === true) {
@@ -1711,12 +1972,21 @@ export function startFirebase(
     return current;
   }
 
+  /** The device's feeds the account signing in lacks; none until its feeds have been read. */
+  function missing(): string[] {
+    return joining?.feeds === undefined
+      ? []
+      : missingFeeds(host.local().feeds, joining.feeds);
+  }
+
   function update(): void {
     const { email, name, photoUrl, providers } =
       user === null ? NOBODY : accountDetails(user);
     report({
       status: status(),
       signedIn: user !== null,
+      joining: joining !== undefined,
+      missingFeeds: missing().length,
       email,
       name,
       photoUrl,
@@ -1730,6 +2000,7 @@ export function startFirebase(
 
   function onOnline(): void {
     session?.retryCreates();
+    session?.retryBodies();
     update();
   }
   // queued changes would otherwise wait out the flush delay and be lost with the page
@@ -1747,23 +2018,181 @@ export function startFirebase(
   document.addEventListener("visibilitychange", onVisibility);
 
   function begin(uid: string, changes: readonly LocalChange[]): void {
+    joining = undefined;
+    if (lastAccount() !== uid) {
+      // progress belongs to the data synced then, which is no longer what is here
+      forgetAllStates();
+    }
     rememberAccount(uid);
-    session = new Session(db, uid, host, update);
+    session = new Session(firebase.db, uid, host, update);
     session.start();
     for (const change of changes) {
       session.queue(change);
     }
   }
 
+  /**
+   * Merge what this device has into the account signing in, unless that ended
+   * meanwhile. Feeds the account lacks count as changed now, so its older
+   * removals do not take them away.
+   */
+  async function join(current: Joining): Promise<void> {
+    if (lastAccount() !== "") {
+      // removed under another account, so not for this one
+      await host.forgetRemovals();
+    }
+    const followed = current.feeds;
+    const lacking = host
+      .local()
+      .feeds.map(({ id }) => id)
+      .filter((id) => followed?.has(id) !== true);
+    if (joining === current && lacking.length > 0) {
+      await host.renewFeeds(lacking);
+    }
+    if (joining === current) {
+      begin(current.uid, []);
+    }
+    update();
+  }
+
+  /** Ask about the device's feeds the account lacks, or carry on when there are none. */
+  function compare(current: Joining): void {
+    if (
+      joining === current &&
+      current.feeds !== undefined &&
+      !current.answered &&
+      missing().length === 0
+    ) {
+      current.answered = true;
+      join(current).catch((error: unknown) => failJoin(current, error));
+    }
+    update();
+  }
+
+  /** Report that sync could not begin, as when the device could not store something, and start over after a wait. */
+  function failJoin(current: Joining, error: unknown): void {
+    console.error("Reader sync could not begin:", errorSummary(error));
+    current.answered = false;
+    current.feeds = undefined;
+    current.failed = true;
+    update();
+    retryLater()
+      .then(() => readFeeds(current))
+      .catch((again: unknown) => failJoin(current, again));
+  }
+
+  /** Whether an account signing in still waits for its feeds to be read. */
+  function unread(current: Joining): boolean {
+    return joining === current && current.feeds === undefined;
+  }
+
+  /** Read which feeds the account follows, again after a wait or once back online while that fails. */
+  async function readFeeds(current: Joining): Promise<void> {
+    while (unread(current)) {
+      try {
+        // biome-ignore lint/performance/noAwaitInLoops: a failed read is retried after a wait
+        const found = await getDocsFromServer(
+          collection(firebase.db, "users", current.uid, "subscriptions"),
+        );
+        current.failed = false;
+        current.feeds = new Set(
+          found.docs
+            .filter(
+              (snapshotDoc) =>
+                parseSubscription(snapshotDoc.data())?.deleted === false,
+            )
+            .map((snapshotDoc) => snapshotDoc.id),
+        );
+      } catch (error) {
+        console.debug("Reader sync: feeds not read, retrying", error);
+        current.failed = true;
+        update();
+        await retryLater();
+      }
+    }
+    compare(current);
+  }
+
+  /** Sync an account that just signed in, or first find out which of the device's feeds it lacks. */
+  function arrive(uid: string, changes: readonly LocalChange[]): void {
+    const hasFeeds = host.local().feeds.length > 0;
+    if (mustCompare(lastAccount(), uid, hasFeeds)) {
+      // what changed meanwhile is stored on the device, where the merge finds it
+      const current: Joining = {
+        uid,
+        feeds: undefined,
+        failed: false,
+        answered: false,
+      };
+      joining = current;
+      readFeeds(current).catch((error: unknown) => failJoin(current, error));
+    } else if (lastAccount() === uid || host.local().tombstones.size === 0) {
+      begin(uid, changes);
+    } else {
+      const current: Joining = {
+        uid,
+        feeds: undefined,
+        failed: false,
+        answered: true,
+      };
+      joining = current;
+      join(current).catch((error: unknown) => failJoin(current, error));
+    }
+  }
+
+  /**
+   * Carry out the person's answer about the device's feeds: `change` what is
+   * stored, then sync. The other tabs open again meanwhile, and wait, so none
+   * syncs what was there before.
+   */
+  async function answer(change: () => Promise<void>): Promise<void> {
+    const current = joining;
+    if (current?.feeds !== undefined && !current.answered) {
+      current.answered = true;
+      try {
+        await inTurn(async () => {
+          host.tellTabs("reopen");
+          await change();
+          await join(current);
+        }, CLEARING_LOCK);
+      } catch (error) {
+        current.answered = false;
+        throw error;
+      } finally {
+        update();
+      }
+    }
+  }
+
+  /** End the sign-in and clear the device, saving how far it got. */
+  async function leave(): Promise<void> {
+    await inTurn(async () => {
+      setClearingStep("device");
+      // before anything goes, so no other tab writes it back
+      host.tellTabs("reopen");
+      const ended = session;
+      session = undefined;
+      ended?.stop(true);
+      await signOut(auth);
+      await ended?.stored();
+      await clearDevice(host.clear);
+      setClearingStep("cache");
+    }, CLEARING_LOCK);
+    clearingCache = finishSignOut(settings).catch((error: unknown) => {
+      console.error(
+        "Reader could not clear Firestore's copy:",
+        errorSummary(error),
+      );
+    });
+    await clearingCache;
+  }
+
   /** Carry on syncing an account whose deletion failed, with the changes made meanwhile, so the status stays true. */
-  function resumeAfterFailedDelete(uid: string, wasWaiting: boolean): void {
+  function resumeAfterFailedDelete(uid: string): void {
     const held = heldForDelete ?? [];
     heldForDelete = undefined;
     if (user?.uid === uid && session === undefined) {
-      waiting = wasWaiting;
-      if (!waiting) {
-        begin(uid, held);
-      }
+      arrive(uid, held);
     }
     update();
   }
@@ -1774,12 +2203,14 @@ export function startFirebase(
       session?.stop(true);
       session = undefined;
       user = next;
-      waiting =
-        next !== null &&
-        needsChoice(lastAccount(), next.uid, hasLocalData(host.local()));
-      if (next !== null && !waiting) {
-        begin(next.uid, early);
+      joining = undefined;
+      if (next !== null) {
+        arrive(next.uid, early);
       }
+    } else if (next === null) {
+      // the sign-in ended while the app was closed: what is found here until the next one is not in the account
+      const last = lastAccount();
+      restartProgress(last, parseState(savedState(last)));
     }
     early = [];
     update();
@@ -1787,8 +2218,9 @@ export function startFirebase(
   update();
 
   return {
-    signIn(provider: AccountProvider): Promise<SignInResult> {
-      return signInWith(auth, provider);
+    async signIn(provider: AccountProvider): Promise<SignInResult> {
+      await clearingCache;
+      return await signInWith(auth, provider);
     },
     async connect(provider: AccountProvider): Promise<ConnectResult> {
       if (user === null) {
@@ -1806,23 +2238,16 @@ export function startFirebase(
         update();
       }
     },
+    async addLocal(): Promise<void> {
+      await answer(() => Promise.resolve());
+    },
     async replaceLocal(): Promise<void> {
-      if (waiting && !replacing && user !== null) {
-        const { uid } = user;
-        replacing = true;
-        try {
-          await host.clear();
-          waiting = false;
-          // this account's saved progress belonged to data that is gone now
-          forgetProgress(uid);
-          // the account may have signed out meanwhile
-          if (user?.uid === uid && session === undefined) {
-            begin(uid, []);
-          }
-        } finally {
-          replacing = false;
-          update();
-        }
+      await answer(() => host.clear());
+    },
+    async cancelSignIn(): Promise<void> {
+      if (joining !== undefined && !joining.answered) {
+        joining = undefined;
+        await signOut(auth);
       }
     },
     async deleteAccount(): Promise<DeleteResult> {
@@ -1830,17 +2255,16 @@ export function startFirebase(
       if (current === null) {
         throw new Error("no account is signed in");
       } else {
-        const wasWaiting = waiting;
-        return await deleteAccountOf({ auth, db }, current, {
+        return await deleteAccountOf(firebase, current, {
           stopping(): void {
-            waiting = false;
+            joining = undefined;
             // nothing may be written back while the account is emptied
             session?.stop(true);
             session = undefined;
             heldForDelete = [];
           },
           kept(): void {
-            resumeAfterFailedDelete(current.uid, wasWaiting);
+            resumeAfterFailedDelete(current.uid);
           },
           emptied(): void {
             heldForDelete = undefined;
@@ -1848,20 +2272,28 @@ export function startFirebase(
         });
       }
     },
-    async signOut(): Promise<void> {
-      waiting = false;
-      session?.flushNow();
-      // writes reach the account only while signed in
-      if (navigator.onLine) {
-        await within(waitForPendingWrites(db), SIGN_OUT_WAIT_MS);
+    async signOut(anyway: boolean): Promise<SignOutResult> {
+      const current = session;
+      let sent = anyway;
+      if (!anyway && current !== undefined) {
+        host.tellTabs("send");
+        sent = await current.sendAll();
       }
-      session?.stop(true);
-      session = undefined;
-      await signOut(auth);
+      // a sign-in that ended by itself meanwhile clears nothing
+      if (sent && session === current && user !== null) {
+        await leave();
+      }
+      return sent || user === null ? "signed-out" : "unsent";
+    },
+    sendNow(): void {
+      session?.flushNow();
     },
     queue(change: LocalChange): void {
       if (!known) {
         early.push(change);
+      } else if (joining !== undefined) {
+        // stored on the device, where the merge finds it; it may change what is asked
+        compare(joining);
       } else if (heldForDelete === undefined) {
         session?.queue(change);
       } else {
@@ -1881,6 +2313,7 @@ export function startFirebase(
       globalThis.removeEventListener("offline", update);
       globalThis.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onVisibility);
+      joining = undefined;
       session?.stop(false);
       session = undefined;
     },
@@ -1888,7 +2321,7 @@ export function startFirebase(
       let text = "";
       if (user !== null && hash !== "") {
         try {
-          const snapshot = await getDoc(doc(db, BODIES, hash));
+          const snapshot = await getDoc(doc(firebase.db, BODIES, hash));
           const data: DocumentData | undefined = snapshot.data();
           const value: unknown = data?.["text"];
           text = typeof value === "string" ? value : "";

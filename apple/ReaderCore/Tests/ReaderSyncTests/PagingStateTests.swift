@@ -62,6 +62,7 @@ struct PagingStateTests {
       merged: true,
       page: PageCursor(published: 3, id: "x"),
       pending: ["a"],
+      bodies: ["b"],
       account: AccountDocument(retentionDays: 90, updatedAt: 7, stampedDays: 30),
       restamp: Restamp(retentionDays: 90, chosenAt: 7, after: "e")
     )
@@ -87,18 +88,16 @@ struct PagingStateTests {
     #expect(listenFrom(0, overlap: 1000) == 0)
   }
 
-  @Test("a different account waits for a choice only when this device holds data")
-  func choiceOnlyWithData() {
-    #expect(needsChoice(lastUid: "a", uid: "b", hasData: true))
-    #expect(!needsChoice(lastUid: "a", uid: "b", hasData: false))
-    #expect(!needsChoice(lastUid: "a", uid: "a", hasData: true))
-    #expect(!needsChoice(lastUid: "", uid: "b", hasData: true))
-  }
-
-  @Test("removals alone count as an account's data")
-  func removalsCount() {
-    let empty = LocalData(feeds: [], entries: [], settings: [:], tombstones: [:])
-    #expect(!hasLocalData(empty))
-    #expect(hasLocalData(changed(empty) { data in data.tombstones = ["feed:x": 1] }))
+  @Test("feeds the account lacks are found, unless it follows none")
+  func missingFeedsFound() {
+    let feeds = ["a", "b", "c"].map { id in
+      Feed(
+        id: id, url: "https://\(id).example/feed", title: id, siteUrl: "", icon: "",
+        renamed: false, folder: "", error: "", updatedAt: 1)
+    }
+    #expect(missingFeeds(feeds, followed: ["a", "x"]) == ["b", "c"])
+    #expect(missingFeeds(feeds, followed: ["a", "b", "c", "x"]).isEmpty)
+    #expect(missingFeeds(feeds, followed: []).isEmpty)
+    #expect(missingFeeds([], followed: ["a"]).isEmpty)
   }
 }

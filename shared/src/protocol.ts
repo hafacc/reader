@@ -44,7 +44,16 @@ export type ExtensionRequest =
       etag: string;
       lastModified: string;
     }
-  | { type: "track"; feeds: TrackedFeed[] }
+  | {
+      type: "track";
+      feeds: TrackedFeed[];
+      /**
+       * Also forget what is kept of every feed not listed: its schedule and
+       * the articles waiting, as when the device is cleared at sign-out. Older
+       * extensions ignore it.
+       */
+      forget?: boolean;
+    }
   | { type: "refresh"; feedIds: string[] }
   | {
       type: "checkDue";

@@ -193,24 +193,32 @@ export const copy = {
   syncContinueApple: "Continue with Apple",
   firstRunSignInLine: "Already use Reader?",
   firstRunSignIn: "Sign in to sync your feeds",
-  /** Button that signs out; data stays on the device. */
+  /** Button that signs out and clears the device. */
   syncSignOut: "Sign out",
+  /** Above that button: what it does to this device. */
+  syncSignOutNote:
+    "Clears your feeds and articles from this device. They stay in your account.",
+  /** Sign out was pressed while something here could not be sent; the two buttons below answer it. */
+  syncUnsent:
+    "Some changes on this device have not reached your account. Signing out now loses them.",
+  /** Button: carry on syncing, with nothing lost. */
+  syncStay: "Stay signed in",
+  /** Button: sign out and clear the device, unsent changes included. */
+  syncSignOutAnyway: "Sign out anyway",
   /** Label shown before the signed-in account's email address. */
   syncSignedInAs: "Signed in as",
   /** In place of the line above when Apple gave neither an email address nor a name. */
   syncSignedInApple: "Signed in with Apple",
   /** Heading of the list of sign-ins connected to the account. */
   syncSignIns: "Ways to sign in",
+  /** Under that heading. */
+  syncSignInsNote: "Either one opens this account.",
   /** A Google account, in that list. */
   syncGoogle: "Google",
   /** An Apple Account, in that list. */
   syncApple: "Apple",
   /** Beside a sign-in that opens the account. */
   syncConnected: "Connected",
-  /** Above the button that connects Google to an account that signs in with Apple. */
-  syncConnectGoogle: "Connect Google too, and either one opens this account.",
-  /** Above the button that connects Apple to an account that signs in with Google. */
-  syncConnectApple: "Connect Apple too, and either one opens this account.",
   /** Connecting a sign-in did not work. */
   syncConnectFailed: "Could not connect it. Try again.",
   /** The Google account to connect already opens another Reader account; before the delete page's link. */
@@ -255,15 +263,19 @@ export const copy = {
   /** Shown when the browser blocked the sign-in window. */
   syncPopupBlocked:
     "The sign-in window was blocked. Allow pop-ups for this site, then try again.",
-  /** Status while a different account than last time waits for the choice below. */
+  /** Status while the question below waits for an answer. */
   syncWaiting: "Waiting for you",
-  /** A different account signed in on a device holding another account's data. */
-  syncSwitchBody:
-    "This device holds another account's feeds and reading. Replace them with this account's, or cancel the sign-in.",
-  /** Button: wipe this device's data and sync the new account. */
-  syncSwitchReplace: "Replace this device's data",
-  /** Button: sign the new account out and keep this device as it is. */
-  syncSwitchCancel: "Cancel sign-in",
+  /** Someone signed in on a device with feeds the account lacks; the three buttons below answer it. */
+  syncMissing: (count: number): string =>
+    count === 1
+      ? "This device has 1 feed that is not in your account."
+      : `This device has ${count.toLocaleString()} feeds that are not in your account.`,
+  /** Button: merge what is on the device into the account. */
+  syncAddLocal: "Add them to my account",
+  /** Button: clear the device, then sync the account to it. */
+  syncRemoveLocal: "Remove them",
+  /** Button: sign out again and keep this device as it is. */
+  syncCancelSignIn: "Cancel sign-in",
   /** Button that starts deleting the signed-in account. */
   syncDeleteAccount: "Delete account",
   deletePageTitle: "Delete your Reader account",

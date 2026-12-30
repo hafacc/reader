@@ -35,10 +35,24 @@ data class SyncTiming(
     val overlapMs: Long = 10 * 60 * 1000,
 )
 
+// Uploaded bodies between saves of which are left, since a long list takes time to save.
+private const val BODY_SAVE_EVERY = 20
+
 // Longest wait between upload tries, as a power of two times the retry wait.
 private const val MAX_BACKOFF_SHIFT = 3
 
 private val logger: Logger = Logger.getLogger("cc.hafa.reader.sync")
+
+/** Wait until the network is back, or [retryMs] passes. */
+internal suspend fun awaitRetry(online: StateFlow<Boolean>, retryMs: Long) {
+    withTimeoutOrNull(retryMs) {
+        if (online.value) {
+            delay(retryMs)
+        } else {
+            online.first { available -> available }
+        }
+    }
+}
 
 /**
  * Sync for one signed-in account; the same steps as the web's session in
@@ -56,7 +70,7 @@ class Session(
     private val uid: String,
     private val host: SyncHost,
     private val preferences: SyncPreferences,
-    private val parentScope: CoroutineScope,
+    parentScope: CoroutineScope,
     private val online: StateFlow<Boolean>,
     private val clock: () -> Long,
     private val onStatus: () -> Unit,
@@ -73,6 +87,14 @@ class Session(
     private val broken: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val subscriptionsReady = CompletableDeferred<Unit>()
     private val outstanding = AtomicInteger(0)
+    // Flushes begun and not yet written or put back, and unsubscribed feeds whose account entries are still to delete.
+    private val flushing = AtomicInteger(0)
+    private val dropping = AtomicInteger(0)
+    // Hashes of bodies known to be in the account.
+    private val sharedBodies: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    // Whether the choice of retention here has not been written to the account yet.
+    @Volatile
+    private var retentionUnsent = false
 
     private val stateLock = Any()
 
@@ -113,6 +135,9 @@ class Session(
     // Failed tries in a row at uploading the entries found here, which sets the wait before the next.
     private val createFailures = AtomicInteger(0)
 
+    // Whether this session makes the account's first pass, before which this device's own data may not be there.
+    private val firstPass = !state.merged
+
     /** Whether entries older than the recent window are still loading. */
     @Volatile
     var loadingOlder = false
@@ -146,6 +171,17 @@ class Session(
     /** Whether anything is being read or written. */
     val busy: Boolean get() = merging || restamping.get() || outstanding.get() > 0 || flushJob != null || creating != null
 
+    /**
+     * Whether everything here has been written to the account, the first
+     * upload and the articles' text included, as far as this session knows;
+     * the store's own [AccountStore.waitForPendingWrites] knows of writes from before it.
+     */
+    val sent: Boolean
+        get() = synchronized(this) {
+            flushing.get() == 0 && !outbox.hasQueued && outstanding.get() == 0 && dropping.get() == 0 &&
+                !retentionUnsent && state.bodies.isEmpty() && state.pending.isEmpty() && state.merged && (!firstPass || (feedsKnown && settingsIn))
+        }
+
     /** How long the account keeps entries, as known here. */
     val retention: RetentionDays get() = retentionFromDays(state.account.retentionDays)
 
@@ -174,6 +210,7 @@ class Session(
                 }
             }
             retryCreates()
+            retryBodies()
         }
     }
 
@@ -217,9 +254,14 @@ class Session(
 
     private fun writeAccount() {
         val document = state.account
-        scope.launch {
+        retentionUnsent = true
+        // counted as under way before this returns
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 commit(listOf(DocumentWrite.Account(document)))
+                if (state.account.updatedAt == document.updatedAt) {
+                    retentionUnsent = false
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -326,6 +368,22 @@ class Session(
         }
     }
 
+    /** [stop], and return only once nothing of this session runs, so none of it can store anything here anymore. */
+    suspend fun stopAndJoin() {
+        stop()
+        job.join()
+    }
+
+    /** Send now everything queued or waiting for a later try. */
+    fun resend() {
+        flushNow()
+        retryCreates()
+        retryBodies()
+        if (retentionUnsent && outstanding.get() == 0) {
+            writeAccount()
+        }
+    }
+
     /** Write queued changes now rather than after the usual wait, as when the app goes to the background or signs out. */
     fun flushNow() {
         flushJob?.cancel()
@@ -391,12 +449,12 @@ class Session(
         }
     }
 
-    /** Change the saved progress and save it, one change at a time. */
-    private fun updateState(change: (SyncState) -> SyncState) {
+    /** Change the saved progress, one change at a time, and save it unless [save] says it can wait for the next. */
+    private fun updateState(save: (SyncState) -> Boolean = { true }, change: (SyncState) -> SyncState) {
         synchronized(stateLock) {
             state = change(state)
             // a stopped session's late work must not overwrite or revive its progress
-            if (!stopped) {
+            if (!stopped && save(state)) {
                 preferences.set(stateKey(uid), state.toText())
             }
         }
@@ -673,16 +731,7 @@ class Session(
         return page ?: emptyList()
     }
 
-    /** Wait until the network is back, or the retry wait passes. */
-    private suspend fun retryLater() {
-        withTimeoutOrNull(timing.retryMs) {
-            if (online.value) {
-                delay(timing.retryMs)
-            } else {
-                online.first { available -> available }
-            }
-        }
-    }
+    private suspend fun retryLater() = awaitRetry(online, timing.retryMs)
 
     /** Run a task until it succeeds or sync stops, waiting between tries. */
     private suspend fun retrying(task: suspend () -> Unit) {
@@ -722,28 +771,50 @@ class Session(
         }
         mergeRemote(remote)
         for (group in missing.chunked(BATCH_LIMIT)) {
+            // noted first: the entries can land while the app is closed, and are not looked at again then
+            val texts = group.filter { entry -> entry.bodyHash.isNotEmpty() }.map { entry -> entry.id }
+            if (texts.isNotEmpty()) {
+                updateState { current -> current.copy(bodies = (current.bodies + texts).distinct()) }
+            }
             commit(group.map { entry -> DocumentWrite.Entry(entry.id, entryDocument(entry, retention), merge = false) })
-            group.forEach(::shareBody)
+            retryBodies()
         }
     }
 
-    /** Upload an entry's body unless the account already has it. */
-    private fun shareBody(entry: Entry) {
-        uploadIfMissing(entry.bodyHash) { host.body(entry.id) }
+    /** Upload the bodies still to do that the account does not have, as after a restart or when back online. */
+    fun retryBodies() {
+        val left = state.bodies
+        if (left.isNotEmpty() && !stopped) {
+            val hashes = host.local().entries.associate { entry -> entry.id to entry.bodyHash }
+            for (id in left) {
+                val hash = hashes[id].orEmpty()
+                if (hash.isEmpty() || hash in sharedBodies) {
+                    bodyDone(id)
+                } else {
+                    uploadIfMissing(hash, { bodyDone(id) }) { host.body(id) }
+                }
+            }
+        }
+    }
+
+    private fun bodyDone(id: String) {
+        // one saved as still to do is only looked up again
+        updateState({ current -> current.bodies.size % BODY_SAVE_EVERY == 0 }) { current -> current.copy(bodies = current.bodies - id) }
     }
 
     /** Upload a body this device holds if the account no longer has it, as after it expired there. */
     fun restoreBody(hash: String, text: String) {
-        uploadIfMissing(hash) { text }
+        uploadIfMissing(hash, {}) { text }
     }
 
     /** Note a body just downloaded, so it is not looked up again this session. */
     fun bodyPresent(hash: String) {
         checkedBodies.add(hash)
+        sharedBodies.add(hash)
     }
 
-    /** Look a body up by hash and upload this device's text when the account lacks it; one at a time, once a session per hash. */
-    private fun uploadIfMissing(hash: String, body: suspend () -> String) {
+    /** Look a body up by hash and upload this device's text when the account lacks it; one at a time, once a session per hash. [done] runs once nothing is left to upload. */
+    private fun uploadIfMissing(hash: String, done: () -> Unit, body: suspend () -> String) {
         if (hash.isNotEmpty() && checkedBodies.add(hash)) {
             scope.launch {
                 bodyLock.withLock {
@@ -754,8 +825,13 @@ class Session(
                                 store.createBody(hash, text, bodyExpiry(retention, clock()))
                             }
                         }
+                        sharedBodies.add(hash)
+                        done()
                     } catch (cancelled: CancellationException) {
                         throw cancelled
+                    } catch (refused: RefusedWriteException) {
+                        logger.log(Level.WARNING, "body refused, dropped", refused)
+                        done()
                     } catch (failure: Exception) {
                         checkedBodies.remove(hash)
                         logger.log(Level.FINE, "body upload failed", failure)
@@ -775,7 +851,10 @@ class Session(
             return
         }
         // an entry still waiting to be uploaded keeps its mark change for a later flush
-        val taken = synchronized(this) { outbox.take(state.pending.toSet()) }
+        val taken = synchronized(this) {
+            flushing.incrementAndGet()
+            outbox.take(state.pending.toSet())
+        }
         val writes = mutableListOf<DocumentWrite>()
         taken.feeds.values.filter(::storableFeed).forEach { feed -> writes.add(DocumentWrite.Subscription(feed.id, subscriptionDocument(feed))) }
         for ((id, removedAt) in taken.removedFeeds) {
@@ -790,9 +869,8 @@ class Session(
         taken.entries.values.filter(::storableEntry).forEach { entry ->
             writes.add(DocumentWrite.Entry(entry.id, entryDocument(entry, retention), merge = true))
         }
-        // Handed to the store before this returns, and outlives the session, so a sign-out that waits for
-        // the store's pending writes still sends what was queued.
-        parentScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        // Handed to the store before this returns, so what is queued as the app leaves the screen is sent.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 commit(writes)
                 taken.removedFeeds.keys.forEach(::dropRemoteEntries)
@@ -802,6 +880,8 @@ class Session(
                 synchronized(this@Session) { outbox.restore(taken) }
                 fail(failure)
                 retryFlush()
+            } finally {
+                flushing.decrementAndGet()
             }
         }
         onStatus()
@@ -864,6 +944,7 @@ class Session(
 
     /** Delete the account's entries of an unsubscribed feed. */
     private fun dropRemoteEntries(feedId: String) {
+        dropping.incrementAndGet()
         scope.launch {
             retrying {
                 // subscribed again meanwhile: its entries are wanted after all
@@ -871,6 +952,7 @@ class Session(
                     store.deleteEntriesOfFeed(feedId)
                 }
             }
+            dropping.decrementAndGet()
         }
     }
 }

@@ -23,7 +23,7 @@ enum class SyncStatus {
     /** A read or write failed. */
     Error,
 
-    /** A different account than last time signed in; waits for the person to choose. */
+    /** Signed in on a device with feeds the account lacks; waits for the person to say what to do with them. */
     Waiting,
 }
 
@@ -109,16 +109,15 @@ interface SyncHost {
     /** An entry's stored body; empty when there is none. */
     suspend fun body(entryId: String): String
 
-    /** Remove everything stored on this device, before another account's data comes in. */
+    /** Count these feeds as changed now, so an older removal in the account does not take them away. */
+    suspend fun renewFeeds(ids: Set<String>)
+
+    /** Forget what was removed here, so removals made under one account are not sent to another. */
+    suspend fun forgetRemovals()
+
+    /** Remove everything stored on this device, as at sign-out or before another account's data comes in; throws when it could not. */
     suspend fun clear()
 }
-
-/**
- * Whether this device holds anything of an account's: feeds, entries,
- * settings, or removals, which would otherwise be sent to another account.
- */
-fun hasLocalData(local: LocalData): Boolean =
-    local.feeds.isNotEmpty() || local.entries.isNotEmpty() || local.settings.isNotEmpty() || local.tombstones.isNotEmpty()
 
 /** What the reader tells sync about changes made here; does nothing while signed out. */
 interface SyncSink {

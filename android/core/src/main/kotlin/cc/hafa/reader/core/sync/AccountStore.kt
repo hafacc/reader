@@ -102,6 +102,9 @@ interface AccountStore {
     /** Listen to `subscriptions`; [reconciled] says whether a complete listing has already been taken. */
     fun listenSubscriptions(reconciled: () -> Boolean, onListing: (Listing<SubscriptionDocument>) -> Unit, onError: (Throwable) -> Unit): Stop
 
+    /** Ids of the feeds the account follows, read from the server. */
+    suspend fun followedFeeds(): Set<String>
+
     /**
      * Listen to `settings`: the views' keyed by view key, and the account's own;
      * the account copy is null while it is unknown (only cached, or with this
@@ -147,7 +150,7 @@ interface AccountStore {
     /** Whether a shared body exists, asked of the server. */
     suspend fun bodyExists(hash: String): Boolean
 
-    /** Create a shared body, expiring at [expireAt] when given. */
+    /** Create a shared body, expiring at [expireAt] when given; throws [RefusedWriteException] when the rules or the data refuse it. */
     suspend fun createBody(hash: String, text: String, expireAt: Long?)
 
     /** A shared body's text; empty when there is none. */
@@ -167,4 +170,7 @@ interface SyncPreferences {
 
     /** Store a value; null removes it. */
     fun set(key: String, value: String?)
+
+    /** Store a value like [set], along with those set before it, and return only once a closed app would keep them. */
+    fun setNow(key: String, value: String?)
 }

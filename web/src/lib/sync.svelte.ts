@@ -3,6 +3,7 @@ import { copy } from "./copy.ts";
 import { accountPhoto } from "./photo.ts";
 import { rememberSignedIn, wasSignedIn } from "./signed-in.ts";
 import type { AccountProvider } from "./sync/accounts.ts";
+import { clearingStep } from "./sync/clearing.ts";
 import type { Retention } from "./sync/documents.ts";
 import { errorSummary } from "./sync/errors.ts";
 import type { Engine } from "./sync/firebase.ts";
@@ -55,6 +56,14 @@ export class Sync {
   status = $state<SyncStatus>("off");
   /** Whether an account is signed in; its email can be empty even so. */
   hasAccount = $state(false);
+  /** Whether the account is not synced yet, until its feeds are known and the person has said what becomes of the device's (`missingFeeds`). */
+  joining = $state(false);
+  /** How many of the device's feeds the account lacks, while the person is asked about them; else 0. */
+  missingFeeds = $state(0);
+  /** Whether a press on Sign out is waiting for changes to reach the account. */
+  signingOut = $state(false);
+  /** Whether signing out would lose changes, which the person is asked about. */
+  unsent = $state(false);
   /** The signed-in account's email; empty when signed out, or when the sign-in gave none. */
   email = $state("");
   /** The signed-in account's name; empty when it gave none. */
@@ -90,7 +99,7 @@ export class Sync {
   /**
    * Whether the person waits for the account's data, which holds the loading
    * screen until it has arrived: from opening and from signing in or
-   * replacing this device's data, until the reader lets them in.
+   * answering about this device's feeds, until the reader lets them in.
    */
   awaited = $state(true);
 
@@ -133,11 +142,17 @@ export class Sync {
     return words[this.status];
   }
 
-  /** Reconnect an account signed in on an earlier visit; does nothing otherwise. */
+  /** Reconnect an account signed in on an earlier visit, or finish a sign-out cut short then; does nothing otherwise. */
   resume(): void {
     if (wasSignedIn()) {
       // a failed start is logged where it sets the error status
       this.load().catch(() => undefined);
+    } else if (clearingStep() !== "") {
+      this.loadFirebase()
+        .then(({ finishSignOut }) => finishSignOut(this.settings))
+        .catch((error: unknown) => {
+          console.debug("Reader sync: sign-out not finished", error);
+        });
     }
   }
 
@@ -213,11 +228,24 @@ export class Sync {
     }
   }
 
-  /** With a different account waiting, replace this device's data with that account's. */
+  /** Asked about feeds the account lacks: add them, and everything else on this device, to it. */
+  async addLocal(): Promise<void> {
+    const engine = await this.engine;
+    this.awaited = true;
+    await engine?.addLocal();
+  }
+
+  /** Asked about feeds the account lacks: replace this device's data with the account's. */
   async replaceLocal(): Promise<void> {
     const engine = await this.engine;
     this.awaited = true;
     await engine?.replaceLocal();
+  }
+
+  /** Before this device's feeds have joined the account: sign out, with everything on the device as it was. */
+  async cancelSignIn(): Promise<void> {
+    const engine = await this.engine;
+    await engine?.cancelSignIn();
   }
 
   /**
@@ -246,11 +274,37 @@ export class Sync {
     }
   }
 
-  /** Sign out; everything stays on this device. */
-  async signOut(): Promise<void> {
-    rememberSignedIn(false);
-    const engine = await this.engine;
-    await engine?.signOut();
+  /**
+   * Sign out and clear this device, once everything on it has reached the
+   * account. When it has not in time, nothing changes and `unsent` asks, unless
+   * the person has said to sign out `anyway`.
+   */
+  async signOut(anyway = false): Promise<void> {
+    if (!this.signingOut) {
+      this.signingOut = true;
+      try {
+        const engine = await this.engine;
+        this.unsent = (await engine?.signOut(anyway)) === "unsent";
+      } finally {
+        this.signingOut = false;
+      }
+    }
+  }
+
+  /** Asked about changes signing out would lose: stay signed in, which never stopped. */
+  staySignedIn(): void {
+    this.unsent = false;
+  }
+
+  /** Send what waits for the account now, as when another tab is about to sign out. */
+  sendNow(): void {
+    this.engine?.then((engine) => engine.sendNow()).catch(() => undefined);
+  }
+
+  /** Stop syncing in this tab, which is about to open again. */
+  dispose(): void {
+    clearTimeout(this.startTimer);
+    this.engine?.then((engine) => engine.dispose()).catch(() => undefined);
   }
 
   /** Choose how long the signed-in account keeps entries; ignored when signed out. */
@@ -315,8 +369,9 @@ export class Sync {
 
   /** Load Firebase and start the engine; a failed load, as offline or after a deploy, can be tried again. */
   private start(settings: FirebaseSettings): Promise<Engine> {
-    const loading = this.loadFirebase().then(({ startFirebase }) => {
-      const engine = startFirebase(settings, this.host, (update) =>
+    const loading = this.loadFirebase().then(async (firebase) => {
+      await firebase.finishSignOut(settings);
+      const engine = firebase.startFirebase(settings, this.host, (update) =>
         this.report(update),
       );
       liveEngines.add(engine);
@@ -355,6 +410,8 @@ export class Sync {
   private report(update: SyncReport): void {
     this.status = update.status;
     this.hasAccount = update.signedIn;
+    this.joining = update.joining;
+    this.missingFeeds = update.missingFeeds;
     this.email = update.email;
     this.name = update.name;
     this.providers = update.providers;
@@ -365,8 +422,11 @@ export class Sync {
     this.caughtUp = update.caughtUp;
     if (update.signedIn) {
       rememberSignedIn(true);
-    } else if (update.status === "off" && !this.signingIn) {
-      rememberSignedIn(false);
+    } else {
+      this.unsent = false;
+      if (update.status === "off" && !this.signingIn) {
+        rememberSignedIn(false);
+      }
     }
   }
 }
