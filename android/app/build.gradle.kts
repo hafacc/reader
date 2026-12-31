@@ -25,8 +25,8 @@ android {
         applicationId = "cc.hafa.reader"
         minSdk = 26
         targetSdk = 37
-        versionCode = 17
-        versionName = "0.2.8"
+        versionCode = 18
+        versionName = "0.2.9"
     }
 
     // storeFile, storePassword, keyAlias and keyPassword come from android/keystore.properties
