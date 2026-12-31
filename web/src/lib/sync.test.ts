@@ -71,6 +71,10 @@ test("a failed deletion is reported and keeps the sign-in", async () => {
 
 test("a sign-in that fails says so, so the account pane can open", async () => {
   const sync = new Sync(HOST);
+  sync["engine"] = Promise.resolve({
+    ...engineWith(() => Promise.resolve("deleted")),
+    signIn: () => Promise.reject(new Error("no network")),
+  });
   const quiet = console.error;
   console.error = (): void => undefined;
   const needsAttention = await sync.signIn("google.com");

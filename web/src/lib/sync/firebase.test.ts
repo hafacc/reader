@@ -1,4 +1,5 @@
 import {
+  afterAll,
   afterEach,
   beforeEach,
   describe,
@@ -20,6 +21,9 @@ import { subscriptionDocument, subscriptionTombstone } from "./documents.ts";
 import { sampleEntry, sampleFeed } from "./fixtures.ts";
 import type { LocalData, SyncHost, SyncReport } from "./host.ts";
 
+// copies, since a stand-in changes the namespaces themselves
+const realAuth = { ...authModule };
+const realFirestore = { ...firestoreModule };
 const realInitializeFirestore = firestoreModule.initializeFirestore;
 const realTerminate = firestoreModule.terminate;
 let firestoreSetups = 0;
@@ -293,6 +297,15 @@ afterEach(() => {
   for (const engine of engines.splice(0)) {
     engine.dispose();
   }
+  // every test file shares these globals
+  Reflect.deleteProperty(navigator, "onLine");
+  localStorage.clear();
+});
+
+// stand-ins otherwise stay for the test files after this one
+afterAll(() => {
+  mock.module("firebase/auth", () => realAuth);
+  mock.module("firebase/firestore", () => realFirestore);
 });
 
 const host: SyncHost = {

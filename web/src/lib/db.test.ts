@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { IDBFactory } from "fake-indexeddb";
 import { Database } from "./db.ts";
 import { sampleEntry, sampleFeed } from "./sync/fixtures.ts";
@@ -6,6 +6,12 @@ import { stateKey } from "./sync/state.ts";
 
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
+});
+
+afterEach(() => {
+  // every test file shares these globals
+  globalThis.indexedDB = new IDBFactory();
+  localStorage.clear();
 });
 
 function request<Value>(pending: IDBRequest<Value>): Promise<Value> {
