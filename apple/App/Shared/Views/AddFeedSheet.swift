@@ -71,16 +71,19 @@ struct AddFeedSheet: View {
               .onSubmit(submit)
               .onChange(of: query) { message = .hint }
           }
+        } footer: {
+          footer
+        }
+        Section {
           Button(action: submit) {
             Text(adding ? (searching ? Copy.searching : Copy.adding) : Copy.addFeed)
               .frame(maxWidth: .infinity)
           }
           .buttonStyle(.glassProminent)
+          .controlSize(.large)
           .disabled(adding || query.trimmingCharacters(in: .whitespaces).isEmpty)
           .listRowInsets(EdgeInsets())
           .listRowBackground(Color.clear)
-        } footer: {
-          footer
         }
         if !hits.isEmpty {
           Section {
