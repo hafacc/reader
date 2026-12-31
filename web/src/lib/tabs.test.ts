@@ -153,6 +153,9 @@ afterEach(() => {
     reader["db"]?.close();
   }
   Reflect.deleteProperty(navigator, "locks");
+  // every test file shares these globals
+  globalThis.indexedDB = new IDBFactory();
+  localStorage.clear();
 });
 
 /** Follow a feed in one tab, up to its being stored, as adding or importing one does. */
