@@ -37,6 +37,7 @@ struct RootView: View {
       SafariView(url: page.url)
         .ignoresSafeArea()
     }
+    .syncQuestions()
     .overlay(alignment: .bottom) {
       if let notice = app.notice {
         NoticeBanner(notice: notice) { action in app.act(on: action) }
@@ -71,6 +72,45 @@ struct RootView: View {
       WebViewPool.warm()
       app.start()
     }
+  }
+}
+
+extension View {
+  /// Asks sync's questions over whatever screen is on show, since each has to be answered before
+  /// signing in or out goes on. The answers change what is asked, so dismissing changes nothing.
+  fileprivate func syncQuestions() -> some View {
+    modifier(SyncQuestions())
+  }
+}
+
+/// What to do with this device's feeds when signing in, and with unsent changes when signing out.
+private struct SyncQuestions: ViewModifier {
+  @Environment(AppModel.self) private var app
+  // keeps the number on show while the answered question goes away
+  @State private var lastMissing = 1
+
+  func body(content: Content) -> some View {
+    content
+      .alert(
+        Copy.syncMissingFeeds(app.syncUi.missingFeeds ?? lastMissing),
+        isPresented: Binding(get: { app.asksAboutFeeds }, set: { _ in })
+      ) {
+        Button(Copy.syncAddLocal) { app.addLocal() }
+          .keyboardShortcut(.defaultAction)
+        Button(Copy.syncRemoveLocal, role: .destructive) { app.replaceLocal() }
+        Button(Copy.syncCancelSignIn, role: .cancel) { app.syncEngine?.cancelSignIn() }
+      }
+      .alert(
+        Copy.syncUnsent, isPresented: Binding(get: { app.asksAboutUnsent }, set: { _ in })
+      ) {
+        Button(Copy.syncStay, role: .cancel) { app.syncEngine?.staySignedIn() }
+        Button(Copy.syncSignOutAnyway, role: .destructive) { app.syncEngine?.signOutAnyway() }
+      } message: {
+        Text(Copy.syncUnsentLoses)
+      }
+      .onChange(of: app.syncUi.missingFeeds, initial: true) { _, missing in
+        lastMissing = missing ?? lastMissing
+      }
   }
 }
 

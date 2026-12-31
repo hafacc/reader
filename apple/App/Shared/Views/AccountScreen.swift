@@ -15,7 +15,7 @@ private func retentionLabel(_ days: RetentionDays) -> String {
   }
 }
 
-/// Sign-in and sync: signed out, waiting for the account choice, or signed in; with links to the
+/// Sign-in and sync: signed out, signing in on a device with feeds, or signed in; with links to the
 /// privacy policy, terms, contact, feedback and the source code.
 struct AccountScreen: View {
   @Environment(AppModel.self) private var app
@@ -26,18 +26,8 @@ struct AccountScreen: View {
     let sync = app.syncUi
     let report = sync.report
     Form {
-      if report.status == .waiting {
-        Section {
-          if shownAs(report).isEmpty {
-            Text(Copy.syncSignedInApple)
-          } else {
-            LabeledContent(Copy.syncSignedInAs, value: shownAs(report))
-          }
-          Text(Copy.syncSwitchBody)
-            .font(.subheadline)
-          Button(Copy.syncSwitchReplace) { app.replaceLocal() }
-          Button(Copy.syncSwitchCancel, role: .cancel) { app.syncEngine?.signOut() }
-        }
+      if sync.joining {
+        joining(report)
       } else if report.signedIn {
         signedIn(sync)
       } else {
@@ -70,15 +60,21 @@ struct AccountScreen: View {
         Text(problem)
           .foregroundStyle(.red)
       }
-    } footer: {
-      VStack(spacing: 12) {
-        Text(app.signInAvailable ? Copy.syncExplain : Copy.syncUnavailable)
-          .frame(maxWidth: .infinity, alignment: .leading)
-        ForEach(AccountProvider.allCases, id: \.self) { provider in
+      ForEach(AccountProvider.allCases, id: \.self) { provider in
+        LabeledContent(providerName(provider)) {
           ProviderButton(provider: provider) { app.signIn(with: provider) }
         }
-        .disabled(!app.signInAvailable || sync.report.status == .connecting)
       }
+      .disabled(!app.signInAvailable || sync.report.status == .connecting)
+    } footer: {
+      Text(app.signInAvailable ? Copy.syncExplain : Copy.syncUnavailable)
+    }
+  }
+
+  private func providerName(_ provider: AccountProvider) -> String {
+    switch provider {
+    case .google: Copy.syncGoogle
+    case .apple: Copy.syncApple
     }
   }
 
@@ -95,35 +91,32 @@ struct AccountScreen: View {
     }
   }
 
-  /// Which sign-ins open the account, and a button to connect the missing one.
-  @ViewBuilder
+  /// Which sign-ins open the account, with a button to connect the missing one.
   private func signIns(_ sync: SyncUi) -> some View {
-    let connected = AccountProvider.allCases.filter(sync.report.providers.contains)
-    let missing = AccountProvider.allCases.filter { provider in !connected.contains(provider) }
     Section {
-      ForEach(connected, id: \.self) { provider in
-        LabeledContent(
-          provider == .google ? Copy.syncGoogle : Copy.syncApple, value: Copy.syncConnected)
-      }
-      ForEach(missing, id: \.self) { provider in
-        VStack(alignment: .leading, spacing: 12) {
-          Text(provider == .google ? Copy.syncConnectGoogle : Copy.syncConnectApple)
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-          ProviderButton(provider: provider) { app.syncEngine?.connect(provider) }
-            .disabled(sync.connecting || sync.deleting)
-          switch sync.connectProblem {
-          case .failed: connectProblem(AttributedString(Copy.syncConnectFailed))
-          case .inUse:
-            connectProblem(inUse(provider == .google ? Copy.syncGoogleInUse : Copy.syncAppleInUse))
-          case .emailInUse: connectProblem(inUse(Copy.syncEmailTaken))
-          case nil: EmptyView()
+      ForEach(AccountProvider.allCases, id: \.self) { provider in
+        if sync.report.providers.contains(provider) {
+          LabeledContent(providerName(provider), value: Copy.syncConnected)
+        } else {
+          LabeledContent(providerName(provider)) {
+            ProviderButton(provider: provider) { app.syncEngine?.connect(provider) }
+              .disabled(sync.connecting || sync.deleting || sync.signingOut)
           }
         }
-        .padding(.vertical, 4)
+      }
+      switch sync.connectProblem {
+      case .failed: connectProblem(AttributedString(Copy.syncConnectFailed))
+      case .inUse:
+        connectProblem(
+          inUse(
+            sync.report.providers.contains(.google) ? Copy.syncAppleInUse : Copy.syncGoogleInUse))
+      case .emailInUse: connectProblem(inUse(Copy.syncEmailTaken))
+      case nil: EmptyView()
       }
     } header: {
       Text(Copy.syncSignIns)
+    } footer: {
+      Text(Copy.syncSignInsNote)
     }
   }
 
@@ -140,9 +133,8 @@ struct AccountScreen: View {
       .foregroundStyle(.red)
   }
 
-  @ViewBuilder
-  private func signedIn(_ sync: SyncUi) -> some View {
-    let report = sync.report
+  /// Who is signed in and how sync is doing.
+  private func account(_ report: SyncReport) -> some View {
     Section {
       HStack(spacing: 14) {
         AccountAvatar(report: report, size: 44)
@@ -173,6 +165,22 @@ struct AccountScreen: View {
           .foregroundStyle(.secondary)
       }
     }
+  }
+
+  /// Signed in, before this device's feeds and the account's come together; the question itself is
+  /// an alert.
+  @ViewBuilder
+  private func joining(_ report: SyncReport) -> some View {
+    account(report)
+    Section {
+      Button(Copy.syncCancelSignIn) { app.syncEngine?.cancelSignIn() }
+    }
+  }
+
+  @ViewBuilder
+  private func signedIn(_ sync: SyncUi) -> some View {
+    let report = sync.report
+    account(report)
     signIns(sync)
     Section {
       Picker(
@@ -188,7 +196,20 @@ struct AccountScreen: View {
       Text(Copy.retentionNote)
     }
     Section {
-      Button(Copy.syncSignOut) { app.syncEngine?.signOut() }
+      Button {
+        app.syncEngine?.signOut()
+      } label: {
+        HStack {
+          Text(Copy.syncSignOut)
+          if sync.signingOut {
+            Spacer()
+            ProgressView()
+          }
+        }
+      }
+      .disabled(sync.signingOut || sync.deleting)
+    } footer: {
+      Text(Copy.syncSignOutNote)
     }
     Section {
       Button(role: .destructive) {
@@ -212,7 +233,7 @@ struct AccountScreen: View {
         )
         .fontWeight(confirmingDelete ? .semibold : .regular)
       }
-      .disabled(sync.deleting)
+      .disabled(sync.deleting || sync.signingOut)
       .sensoryFeedback(.warning, trigger: confirmingDelete) { _, now in now }
       if sync.deleteFailed {
         Text(Copy.syncDeleteFailed)

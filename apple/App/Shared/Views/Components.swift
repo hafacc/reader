@@ -55,10 +55,15 @@ struct FeedIcon: View {
   }
 }
 
-/// Signs in with one provider, in its own colors and with its own logo; the two are the same size.
+/// Signs in with one provider, in its own colors and with its own logo; every one is the same size,
+/// with a touch area as tall as iOS asks for around it.
 struct ProviderButton: View {
   /// The corner radius of every provider's button.
-  static let cornerRadius: CGFloat = 12
+  static let cornerRadius: CGFloat = 10
+  /// The size every provider's button is drawn at.
+  static let size = CGSize(width: 196, height: 36)
+  /// The height that takes touches.
+  static let touchHeight: CGFloat = 44
 
   /// Whose sign-in it opens.
   let provider: AccountProvider
@@ -74,30 +79,32 @@ struct ProviderButton: View {
         AppleButton(action: action)
       case .google:
         Button(action: action) {
-          HStack(spacing: 7) {
+          HStack(spacing: 5) {
             Image("GoogleMark")
               .resizable()
-              .frame(width: 17, height: 17)
+              .frame(width: 16, height: 16)
               .accessibilityHidden(true)
+            // Apple's title takes this share of its button's height, whatever the text size
             Text(Copy.syncContinueGoogle)
-              .font(.system(size: 17, weight: .medium))
+              .font(.system(size: Self.size.height * 0.43, weight: .medium))
               .lineLimit(1)
-              .minimumScaleFactor(0.6)
           }
           .foregroundStyle(Color.primary)
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .frame(width: Self.size.width, height: Self.size.height)
           .background(
             Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: Self.cornerRadius)
           )
           .overlay {
             RoundedRectangle(cornerRadius: Self.cornerRadius).strokeBorder(Color(.separator))
           }
+          .frame(height: Self.touchHeight)
           .contentShape(.rect)
         }
         .buttonStyle(.plain)
       }
     }
-    .frame(height: 44)
+    .frame(width: Self.size.width, height: Self.touchHeight)
+    .padding(.vertical, (Self.size.height - Self.touchHeight) / 2)
     .opacity(isEnabled ? 1 : 0.6)
   }
 }

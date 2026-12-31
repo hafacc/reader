@@ -125,10 +125,25 @@ final class FakeAccount: AccountStore {
   var refusedEntries: Set<String> = []
   // Bodies looked up on the server.
   var bodyLookups = 0
+  // How many of the next of those fail.
+  var failingBodyLookups = 0
   // Whether emptying the account fails, as when offline.
   var deleteDataFails = false
   // How many of the next pages of a retention pass fail to read.
   var failingExpiryPages = 0
+  // Whether the server cannot be reached: writes wait for it and reads of the feeds fail.
+  var offline = false {
+    didSet {
+      if !offline {
+        let waiting = unsent
+        unsent = []
+        for write in waiting {
+          write.resume()
+        }
+      }
+    }
+  }
+  private var unsent: [CheckedContinuation<Void, Never>] = []
   private var serverTime: Int64 = 1_000
   private var nextListener = 0
   private var subscriptionListeners:
@@ -176,6 +191,14 @@ final class FakeAccount: AccountStore {
       AccountCopy(document: account))
     return Stop { [weak self] in
       self?.settingsListeners.removeAll { listener in listener.id == id }
+    }
+  }
+
+  func followedFeeds() async throws -> Set<String> {
+    if offline {
+      throw TestFailure(message: "offline")
+    } else {
+      return Set(subscriptions.filter { item in !item.value.deleted }.keys)
     }
   }
 
@@ -292,6 +315,9 @@ final class FakeAccount: AccountStore {
   }
 
   func commit(_ writes: [DocumentWrite]) async throws {
+    if offline {
+      await withCheckedContinuation { continuation in unsent.append(continuation) }
+    }
     if failingCommits > 0 {
       failingCommits -= 1
       throw TestFailure(message: "write failed")
@@ -365,6 +391,10 @@ final class FakeAccount: AccountStore {
 
   func bodyExists(hash: String) async throws -> Bool {
     bodyLookups += 1
+    if failingBodyLookups > 0 {
+      failingBodyLookups -= 1
+      throw TestFailure(message: "body lookup failed")
+    }
     return bodies[hash] != nil
   }
 
@@ -393,7 +423,11 @@ final class FakeAccount: AccountStore {
     subscriptionListeners.count + settingsListeners.count + entryListeners.count
   }
 
-  func waitForPendingWrites() async throws {}
+  func waitForPendingWrites() async throws {
+    if !unsent.isEmpty {
+      await withCheckedContinuation { continuation in unsent.append(continuation) }
+    }
+  }
 
   func deleteAccountData() async throws {
     if deleteDataFails {
@@ -414,6 +448,7 @@ final class FakeAuth: AccountAuth {
   var chooserClosed = false
   var deleteFails = false
   var revokeFails = false
+  var signOutFails = false
   // what the sign-in gives, and how signing in and connecting end when not as asked
   var nextEmail: String?
   var signInEnds = SignInResult.signedIn
@@ -454,6 +489,14 @@ final class FakeAuth: AccountAuth {
   }
 
   func signOut() async throws {
+    if signOutFails {
+      throw TestFailure(message: "could not sign out")
+    }
+    state.value = AuthState(known: true)
+  }
+
+  /// The sign-in ends by itself, as when it expired or the account was deleted elsewhere.
+  func expire() {
     state.value = AuthState(known: true)
   }
 
@@ -497,6 +540,8 @@ final class MemorySyncPreferences: SyncPreferences {
 final class FakeBackend: SyncBackend {
   let accounts: [String: FakeAccount]
   let online = WatchedValue(true)
+  // Times the documents kept on this device were removed.
+  var cacheClears = 0
 
   init(_ accounts: [String: FakeAccount]) {
     self.accounts = accounts
@@ -504,5 +549,9 @@ final class FakeBackend: SyncBackend {
 
   func store(for uid: String) -> any AccountStore {
     accounts[uid]!
+  }
+
+  func clearCache() async throws {
+    cacheClears += 1
   }
 }

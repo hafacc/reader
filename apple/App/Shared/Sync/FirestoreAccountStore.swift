@@ -69,36 +69,90 @@ private final class EntryListenerProgress {
   var heardServer = false
 }
 
+/// The app's Firestore, replaced by a new one when its cache is cleared.
+@MainActor
+final class FirestoreHandle {
+  private var database: Firestore?
+
+  /// Hold `opened`, once there is one.
+  func fill(_ opened: Firestore) {
+    database = opened
+  }
+
+  /// The Firestore, or an error before it is opened or once it is closed, since a closed one ends the app when used.
+  func open() throws -> Firestore {
+    if let database {
+      return database
+    } else {
+      throw FirestoreClosedError()
+    }
+  }
+
+  /// Give the Firestore up for closing; nil when it already was.
+  func take() -> Firestore? {
+    defer { database = nil }
+    return database
+  }
+}
+
+/// Firestore is closed, as after a sign-out, or not open again yet.
+struct FirestoreClosedError: Error {}
+
 /// One account's documents in Firestore, under `users/{uid}`, and the shared `bodies`; the same
 /// reads and writes as Android's `FirestoreAccountStore`.
 ///
 /// Listener snapshots arrive on Firestore's own queue (see ``FirebaseSyncBackend``) and are passed
-/// on in order on the main actor.
+/// on in order on the main actor. Once the Firestore it was given is closed, reads and writes throw
+/// and listeners hear an error.
 @MainActor
 final class FirestoreAccountStore: AccountStore {
-  private let database: Firestore
+  private let handle: FirestoreHandle
   private let uid: String
 
-  /// The documents of account `uid` in `database`.
-  init(database: Firestore, uid: String) {
-    self.database = database
+  /// The documents of account `uid` in the Firestore of `handle`.
+  init(handle: FirestoreHandle, uid: String) {
+    self.handle = handle
     self.uid = uid
   }
 
-  private func collection(_ name: String) -> CollectionReference {
-    database.collection("users").document(uid).collection(name)
+  private func collection(_ name: String) throws -> CollectionReference {
+    try handle.open().collection("users").document(uid).collection(name)
   }
 
-  private var entries: CollectionReference { collection("entries") }
+  private var entries: CollectionReference {
+    get throws { try collection("entries") }
+  }
+
+  /// Start a listener on what `query` makes of the collection `name`; when the Firestore is
+  /// closed, `onError` hears so instead.
+  private func listen(
+    _ name: String, query: (CollectionReference) -> Query = { whole in whole },
+    onError: @escaping @MainActor @Sendable (any Error) -> Void,
+    onSnapshot: @escaping @Sendable (QuerySnapshot?, (any Error)?) -> Void
+  ) -> Stop {
+    do {
+      nonisolated(unsafe) let registration = try query(collection(name)).addSnapshotListener(
+        includeMetadataChanges: true, listener: onSnapshot)
+      return Stop { registration.remove() }
+    } catch {
+      onMain { onError(error) }
+      return Stop {}
+    }
+  }
+
+  func followedFeeds() async throws -> Set<String> {
+    let listed = try await collection("subscriptions").getDocuments(source: .server).documents
+    return Set(
+      listed.filter { document in parseSubscription(document.data())?.deleted == false }
+        .map(\.documentID))
+  }
 
   func listenSubscriptions(
     reconciled: @escaping @MainActor @Sendable () -> Bool,
     onListing: @escaping @MainActor @Sendable (Listing<SubscriptionDocument>) -> Void,
     onError: @escaping @MainActor @Sendable (any Error) -> Void
   ) -> Stop {
-    nonisolated(unsafe) let registration = collection("subscriptions").addSnapshotListener(
-      includeMetadataChanges: true
-    ) { @Sendable snapshot, error in
+    listen("subscriptions", onError: onError) { snapshot, error in
       onMain {
         if let error {
           onError(error)
@@ -110,7 +164,6 @@ final class FirestoreAccountStore: AccountStore {
         }
       }
     }
-    return Stop { registration.remove() }
   }
 
   func listenSettings(
@@ -118,9 +171,7 @@ final class FirestoreAccountStore: AccountStore {
     onListing: @escaping @MainActor @Sendable (Listing<SettingsDocument>, AccountCopy?) -> Void,
     onError: @escaping @MainActor @Sendable (any Error) -> Void
   ) -> Stop {
-    nonisolated(unsafe) let registration = collection("settings").addSnapshotListener(
-      includeMetadataChanges: true
-    ) { @Sendable snapshot, error in
+    listen("settings", onError: onError) { snapshot, error in
       onMain {
         if let error {
           onError(error)
@@ -133,7 +184,6 @@ final class FirestoreAccountStore: AccountStore {
         }
       }
     }
-    return Stop { registration.remove() }
   }
 
   /// The account settings in a snapshot; nil while unknown: only cached and missing, or this
@@ -165,10 +215,9 @@ final class FirestoreAccountStore: AccountStore {
     // knows when the listener has caught up; the first can come from the cache, with marks the
     // account has since changed.
     let progress = EntryListenerProgress()
-    let query = entries.whereField("syncedAt", isGreaterThan: timestamp(sinceMs))
-    nonisolated(unsafe) let registration = query.addSnapshotListener(
-      includeMetadataChanges: true
-    ) { @Sendable snapshot, error in
+    let since = timestamp(sinceMs)
+    let newer = { (all: CollectionReference) in all.whereField("syncedAt", isGreaterThan: since) }
+    return listen("entries", query: newer, onError: onError) { snapshot, error in
       // parsed here, on Firestore's queue, since a first snapshot can hold thousands
       let changes = (snapshot?.documentChanges ?? [])
         .filter { change in change.type != .removed && !change.document.metadata.hasPendingWrites }
@@ -192,13 +241,12 @@ final class FirestoreAccountStore: AccountStore {
         }
       }
     }
-    return Stop { registration.remove() }
   }
 
   func readEntriesPage(after: PageCursor?, limit: Int) async throws -> [(
     id: String, document: EntryDocument
   )] {
-    let ordered = entries.order(by: "published", descending: true)
+    let ordered = try entries.order(by: "published", descending: true)
       .order(by: FieldPath.documentID(), descending: true)
     let page =
       after.map { cursor in ordered.start(after: [cursor.published, cursor.id]) } ?? ordered
@@ -217,7 +265,7 @@ final class FirestoreAccountStore: AccountStore {
   }
 
   func readExpiryPage(after: String, limit: Int) async throws -> [ExpiryRow] {
-    let ordered = entries.order(by: FieldPath.documentID())
+    let ordered = try entries.order(by: FieldPath.documentID())
     let page = after.isEmpty ? ordered : ordered.start(after: [after])
     let snapshot = try await page.limit(to: limit).getDocuments(source: .server)
     return snapshot.documents.map { document in
@@ -230,9 +278,9 @@ final class FirestoreAccountStore: AccountStore {
   func setExpiries(
     choice: AccountDocument, _ changes: [(id: String, change: ExpiryChange)], finished: Bool
   ) async throws -> Bool {
-    let settings = collection("settings").document(accountSettingsId)
-    let entries = entries
-    nonisolated(unsafe) let database = database
+    let settings = try collection("settings").document(accountSettingsId)
+    let entries = try entries
+    nonisolated(unsafe) let database = try handle.open()
     // A transaction, so no other device's choice comes between the check and the writes.
     let same = try await database.runTransaction { @Sendable transaction, failure in
       do {
@@ -278,19 +326,22 @@ final class FirestoreAccountStore: AccountStore {
   }
 
   func commit(_ writes: [DocumentWrite]) async throws {
-    let batch = database.batch()
+    let batch = try handle.open().batch()
+    let subscriptions = try collection("subscriptions")
+    let settings = try collection("settings")
+    let entries = try entries
     let stamp = FieldValue.serverTimestamp()
     for write in writes {
       switch write {
       case .subscription(let id, let document):
         var fields = document.toFields()
         fields["syncedAt"] = stamp
-        batch.setData(fields, forDocument: collection("subscriptions").document(id))
+        batch.setData(fields, forDocument: subscriptions.document(id))
       case .settings(let document):
         var fields = document.toFields()
         fields["syncedAt"] = stamp
         batch.setData(
-          fields, forDocument: collection("settings").document(settingsDocumentId(document.key)))
+          fields, forDocument: settings.document(settingsDocumentId(document.key)))
       case .account(let document):
         batch.setData(
           [
@@ -298,7 +349,7 @@ final class FirestoreAccountStore: AccountStore {
             "updatedAt": document.updatedAt,
             "stampedDays": Int64(document.stampedDays),
             "syncedAt": stamp,
-          ], forDocument: collection("settings").document(accountSettingsId))
+          ], forDocument: settings.document(accountSettingsId))
       case .entry(let id, let document, let merge):
         var fields = document.toFields()
         if let expiry = document.expireAt {
@@ -332,7 +383,7 @@ final class FirestoreAccountStore: AccountStore {
     let found = try await entries.whereField("feedId", isEqualTo: feedId)
       .getDocuments(source: .server).documents
     for start in stride(from: 0, to: found.count, by: batchLimit) {
-      let batch = database.batch()
+      let batch = try handle.open().batch()
       for document in found[start..<min(start + batchLimit, found.count)] {
         batch.deleteDocument(document.reference)
       }
@@ -341,7 +392,7 @@ final class FirestoreAccountStore: AccountStore {
   }
 
   func bodyExists(hash: String) async throws -> Bool {
-    try await database.collection(bodiesCollection).document(hash).getDocument(source: .server)
+    try await handle.open().collection(bodiesCollection).document(hash).getDocument(source: .server)
       .exists
   }
 
@@ -350,24 +401,28 @@ final class FirestoreAccountStore: AccountStore {
     if let expireAt {
       fields["expireAt"] = timestamp(expireAt)
     }
-    try await database.collection(bodiesCollection).document(hash).setData(fields)
+    do {
+      try await handle.open().collection(bodiesCollection).document(hash).setData(fields)
+    } catch let failure as FirestoreErrorCode where refusals.contains(failure.code) {
+      throw RefusedWriteError(cause: failure)
+    }
   }
 
   func readBody(hash: String) async throws -> String {
-    try await database.collection(bodiesCollection).document(hash).getDocument()
+    try await handle.open().collection(bodiesCollection).document(hash).getDocument()
       .get("text") as? String ?? ""
   }
 
   func waitForPendingWrites() async throws {
-    try await database.waitForPendingWrites()
+    try await handle.open().waitForPendingWrites()
   }
 
   func deleteAccountData() async throws {
     for name in ["subscriptions", "entries", "settings"] {
-      let firstPage = collection(name).limit(to: batchLimit)
+      let firstPage = try collection(name).limit(to: batchLimit)
       var page = try await firstPage.getDocuments(source: .server)
       while !page.isEmpty {
-        let batch = database.batch()
+        let batch = try handle.open().batch()
         for document in page.documents {
           batch.deleteDocument(document.reference)
         }

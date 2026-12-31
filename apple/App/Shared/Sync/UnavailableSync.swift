@@ -44,4 +44,6 @@ final class UnavailableSync: AccountAuth, SyncBackend {
     // nobody signs in, so the engine never asks
     preconditionFailure("sync is not set up")
   }
+
+  func clearCache() async throws {}
 }

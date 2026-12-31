@@ -14,6 +14,9 @@ const HOST: SyncHost = {
   apply: () => Promise.resolve(),
   body: () => Promise.resolve(""),
   clear: () => Promise.resolve(),
+  forgetRemovals: () => Promise.resolve(),
+  renewFeeds: () => Promise.resolve(),
+  tellTabs: () => undefined,
 };
 
 function engineWith(deleteAccount: () => Promise<DeleteResult>): Engine {
@@ -21,8 +24,11 @@ function engineWith(deleteAccount: () => Promise<DeleteResult>): Engine {
     signIn: () => Promise.resolve("signed-in"),
     connect: () => Promise.resolve("connected"),
     refresh: () => Promise.resolve(),
+    addLocal: () => Promise.resolve(),
     replaceLocal: () => Promise.resolve(),
-    signOut: () => Promise.resolve(),
+    cancelSignIn: () => Promise.resolve(),
+    signOut: () => Promise.resolve("signed-out"),
+    sendNow: () => undefined,
     deleteAccount,
     queue: () => undefined,
     fetchBody: () => Promise.resolve(""),
@@ -89,6 +95,8 @@ test("what the engine reports sets the account's state and is remembered", () =>
   sync["report"]({
     status: "syncing",
     signedIn: true,
+    joining: false,
+    missingFeeds: 0,
     email: "reader@example.com",
     name: "",
     providers: ["google.com"],
@@ -104,6 +112,8 @@ test("what the engine reports sets the account's state and is remembered", () =>
   sync["report"]({
     status: "waiting",
     signedIn: true,
+    joining: true,
+    missingFeeds: 12,
     email: "reader@example.com",
     name: "",
     providers: ["google.com"],
@@ -114,9 +124,12 @@ test("what the engine reports sets the account's state and is remembered", () =>
     caughtUp: false,
   });
   expect(sync.status).toBe("waiting");
+  expect(sync.missingFeeds).toBe(12);
   sync["report"]({
     status: "off",
     signedIn: false,
+    joining: false,
+    missingFeeds: 0,
     email: "",
     name: "",
     providers: [],
@@ -144,6 +157,8 @@ test("a retention chosen here goes to the account, and the account's comes back"
   sync["report"]({
     status: "synced",
     signedIn: true,
+    joining: false,
+    missingFeeds: 0,
     email: "me@example.com",
     name: "",
     providers: ["google.com"],
@@ -168,6 +183,8 @@ test("the account's picture is kept only over https, sized for the avatar", () =
   sync["report"]({
     status: "synced",
     signedIn: true,
+    joining: false,
+    missingFeeds: 0,
     email: "reader@example.com",
     name: "",
     providers: ["google.com"],
@@ -181,6 +198,8 @@ test("the account's picture is kept only over https, sized for the avatar", () =
   sync["report"]({
     status: "synced",
     signedIn: true,
+    joining: false,
+    missingFeeds: 0,
     email: "reader@example.com",
     name: "",
     providers: ["google.com"],
@@ -205,6 +224,8 @@ test("an Apple account with no email or name counts as signed in", () => {
   sync["report"]({
     status: "synced",
     signedIn: true,
+    joining: false,
+    missingFeeds: 0,
     email: "",
     name: "",
     providers: ["apple.com"],
@@ -294,6 +315,8 @@ test("a failed deletion stays said once signed out, without Apple's notice, unti
   sync["report"]({
     status: "off",
     signedIn: false,
+    joining: false,
+    missingFeeds: 0,
     email: "",
     name: "",
     providers: [],
@@ -307,4 +330,30 @@ test("a failed deletion stays said once signed out, without Apple's notice, unti
   expect(sync.appleListed).toBe(false);
   await sync.signIn("google.com");
   expect(sync.deleteProblem).toBe("");
+});
+
+test("signing out with changes left asks, staying changes nothing, and signing out anyway says so", async () => {
+  localStorage.setItem("h-reader:signed-in", "1");
+  const sync = new Sync(HOST);
+  const asked: boolean[] = [];
+  sync["engine"] = Promise.resolve({
+    ...engineWith(() => Promise.resolve("deleted")),
+    signOut: (anyway: boolean) => {
+      asked.push(anyway);
+      return Promise.resolve(anyway ? "signed-out" : "unsent");
+    },
+  });
+  const leaving = sync.signOut();
+  expect(sync.signingOut).toBe(true);
+  await leaving;
+  expect(sync.signingOut).toBe(false);
+  expect(sync.unsent).toBe(true);
+  expect(localStorage.getItem("h-reader:signed-in")).toBe("1");
+  sync.staySignedIn();
+  expect(sync.unsent).toBe(false);
+  await sync.signOut();
+  await sync.signOut(true);
+  expect(asked).toEqual([false, false, true]);
+  expect(sync.unsent).toBe(false);
+  localStorage.clear();
 });

@@ -40,7 +40,14 @@ internal class MemoryStore : ReaderStore {
         bodies[entryId] = html
     }
 
+    /** Clearings to fail before they work again. */
+    var failingClears = 0
+
     override suspend fun clear() {
+        if (failingClears > 0) {
+            failingClears -= 1
+            throw IllegalStateException("disk full")
+        }
         feeds.clear()
         entries.clear()
         bodies.clear()

@@ -24,6 +24,7 @@ import cc.hafa.reader.core.sync.parseSettings
 import cc.hafa.reader.core.sync.parseSubscription
 import cc.hafa.reader.core.sync.settingsDocumentId
 import cc.hafa.reader.core.sync.toFields
+import com.google.android.gms.tasks.Task
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.CollectionReference
 import com.google.firebase.firestore.DocumentChange
@@ -92,6 +93,15 @@ private fun <Remote> readSnapshot(
     return Listing(remote, if (complete) present else null)
 }
 
+/** Wait for a write to land, telling one the rules or the data refuse from one worth trying again. */
+private suspend fun awaitWrite(write: Task<Void>) {
+    try {
+        write.await()
+    } catch (failure: FirebaseFirestoreException) {
+        throw if (failure.code in REFUSALS) RefusedWriteException(failure) else failure
+    }
+}
+
 /** One account's documents in Firestore, under `users/{uid}`, and the shared `bodies`. */
 class FirestoreAccountStore(private val db: FirebaseFirestore, private val uid: String) : AccountStore {
     private fun collection(name: String): CollectionReference = db.collection("users").document(uid).collection(name)
@@ -112,6 +122,11 @@ class FirestoreAccountStore(private val db: FirebaseFirestore, private val uid: 
         }
         return Stop(registration::remove)
     }
+
+    override suspend fun followedFeeds(): Set<String> =
+        collection("subscriptions").get(Source.SERVER).await().documents
+            .filter { document -> parseSubscription(document.data.orEmpty())?.deleted == false }
+            .mapTo(HashSet()) { document -> document.id }
 
     override fun listenSettings(
         reconciled: () -> Boolean,
@@ -255,11 +270,7 @@ class FirestoreAccountStore(private val db: FirebaseFirestore, private val uid: 
                 }
             }
         }
-        try {
-            batch.commit().await()
-        } catch (failure: FirebaseFirestoreException) {
-            throw if (failure.code in REFUSALS) RefusedWriteException(failure) else failure
-        }
+        awaitWrite(batch.commit())
     }
 
     override suspend fun deleteEntriesOfFeed(feedId: String) {
@@ -275,7 +286,7 @@ class FirestoreAccountStore(private val db: FirebaseFirestore, private val uid: 
 
     override suspend fun createBody(hash: String, text: String, expireAt: Long?) {
         val fields = if (expireAt == null) mapOf("text" to text) else mapOf("text" to text, "expireAt" to timestamp(expireAt))
-        db.collection(BODIES).document(hash).set(fields).await()
+        awaitWrite(db.collection(BODIES).document(hash).set(fields))
     }
 
     override suspend fun readBody(hash: String): String = db.collection(BODIES).document(hash).get().await().getString("text") ?: ""

@@ -1,4 +1,5 @@
 import Foundation
+import ReaderCore
 
 /// What sync remembers on this device for one account.
 public struct SyncState: Sendable, Equatable {
@@ -10,6 +11,8 @@ public struct SyncState: Sendable, Equatable {
   public var page: PageCursor?
   /// Ids of entries found here that still have to be uploaded.
   public var pending: [String] = []
+  /// Ids of entries whose body still has to be uploaded, unless the account has it.
+  public var bodies: [String] = []
   /// The account's retention as last known here.
   public var account = AccountDocument(retentionDays: 0, updatedAt: 0)
   /// An unfinished pass applying a retention; nil when none.
@@ -21,6 +24,7 @@ public struct SyncState: Sendable, Equatable {
     merged: Bool = false,
     page: PageCursor? = nil,
     pending: [String] = [],
+    bodies: [String] = [],
     account: AccountDocument = AccountDocument(retentionDays: 0, updatedAt: 0),
     restamp: Restamp? = nil
   ) {
@@ -28,6 +32,7 @@ public struct SyncState: Sendable, Equatable {
     self.merged = merged
     self.page = page
     self.pending = pending
+    self.bodies = bodies
     self.account = account
     self.restamp = restamp
   }
@@ -38,6 +43,7 @@ public struct SyncState: Sendable, Equatable {
       "cursor": cursor,
       "merged": merged,
       "pending": pending,
+      "bodies": bodies,
       "account": [
         "retentionDays": account.retentionDays,
         "updatedAt": account.updatedAt,
@@ -59,16 +65,17 @@ public struct SyncState: Sendable, Equatable {
   }
 }
 
-/// What stays saved when sync stops for an account, as at sign-out.
+/// What stays saved when an account's sign-in ends by itself, with the data still on the device.
 ///
-/// Nothing, except an unfinished retention pass, which must still finish or entries keep an expiry
-/// the account no longer wants.
+/// An unfinished retention pass, which must still finish or entries keep an expiry the account no
+/// longer wants, and the bodies still to upload, which the next first pass would not find missing.
 public func stateAfterStop(_ state: SyncState) -> SyncState? {
-  state.restamp.map { pass in SyncState(account: state.account, restamp: pass) }
+  state.restamp == nil && state.bodies.isEmpty
+    ? nil : SyncState(bodies: state.bodies, account: state.account, restamp: state.restamp)
 }
 
-/// Forget an account's sync progress on this device, all but an unfinished retention pass; see
-/// `stateAfterStop(_:)`.
+/// Forget an account's sync progress on this device, all but what the next session would not find
+/// by itself; see `stateAfterStop(_:)`.
 @MainActor
 public func forgetProgress(_ preferences: any SyncPreferences, uid: String) {
   preferences.set(
@@ -115,8 +122,20 @@ public func stateKey(_ uid: String) -> String {
 /// Storage key of the account this device last synced with.
 public let accountKey = "h-reader:sync-account"
 
+/// Storage key of the account whose data has to be cleared from this device, set while signing out
+/// until that is done.
+public let clearKey = "h-reader:sync-clear"
+
+/// Storage key set from when this device's data is cleared at sign-out until the backend's own copy
+/// of the account is too.
+public let cacheKey = "h-reader:sync-clear-cache"
+
 private func string(_ object: [String: Any], _ name: String) -> String? {
   object[name] as? String
+}
+
+private func strings(_ object: [String: Any], _ name: String) -> [String] {
+  (object[name] as? [Any])?.compactMap { item in item as? String } ?? []
 }
 
 private func long(_ object: [String: Any], _ name: String) -> Int64? {
@@ -165,7 +184,8 @@ public func parseState(_ raw: String?) -> SyncState {
       cursor: long(value, "cursor") ?? 0,
       merged: boolean(value, "merged") ?? false,
       page: page,
-      pending: (value["pending"] as? [Any])?.compactMap { item in item as? String } ?? [],
+      pending: strings(value, "pending"),
+      bodies: strings(value, "bodies"),
       account: account ?? AccountDocument(retentionDays: 0, updatedAt: 0),
       restamp: restamp
     )
@@ -179,10 +199,8 @@ public func listenFrom(_ cursor: Int64, overlap: Int64) -> Int64 {
   cursor > 0 ? max(0, cursor - overlap) : 0
 }
 
-/// Whether signing in must wait for the person to choose: a different account than the one this
-/// device last synced with, while the device still holds data.
-///
-/// One account's data is never uploaded into another.
-public func needsChoice(lastUid: String, uid: String, hasData: Bool) -> Bool {
-  !lastUid.isEmpty && lastUid != uid && hasData
+/// Ids of this device's feeds the person is asked about before they go into an account that follows
+/// `followed`: those it lacks, and none when it follows nothing yet.
+public func missingFeeds(_ feeds: [Feed], followed: Set<String>) -> Set<String> {
+  followed.isEmpty ? [] : Set(feeds.map(\.id)).subtracting(followed)
 }

@@ -129,8 +129,44 @@ struct SyncIntegrationTests {
     #expect(second.state.body.contains("About one"))
   }
 
-  @Test("another account waits for a choice, and replacing takes only that account's data")
-  func replacingTakesOtherAccount() async throws {
+  @Test("feeds the account lacks wait for a choice, and removing takes only the account's data")
+  func replacingTakesAccount() async throws {
+    let model = reader()
+    let engine = engine(model)
+    try await add(model, "one")
+    alice.subscriptions["other"] = SubscriptionDocument(
+      url: "https://b.example/feed", title: "Other", folder: "", renamed: false, icon: "",
+      siteUrl: "", updatedAt: 1, deleted: false)
+    engine.signIn(with: .google)
+    await settle()
+    #expect(engine.ui.value.report.status == .waiting)
+    #expect(alice.commits == 0)
+    engine.replaceLocal()
+    await settle()
+    #expect(model.state.feeds.map(\.id) == ["other"])
+    #expect(alice.subscriptions.count == 1)
+    #expect(model.state.selection == .all)
+    #expect(engine.ui.value.report.status == .synced)
+  }
+
+  @Test("the reader forgets removals and renews feeds, stored too")
+  func removalsForgottenFeedsRenewed() async throws {
+    let model = reader()
+    try await add(model, "one")
+    let feed = try #require(model.state.feeds.first)
+    try await model.syncHost.apply(RemoteChange(removedFeeds: ["gone": 5]))
+    #expect(!store.tombstones.isEmpty)
+    time.now += 1_000
+    await model.syncHost.forgetRemovals()
+    await model.syncHost.renewFeeds([feed.id])
+    #expect(model.state.tombstones.isEmpty)
+    #expect(store.tombstones.isEmpty)
+    #expect(model.state.feeds.first?.updatedAt == time.now)
+    #expect(store.feeds[feed.id]?.updatedAt == time.now)
+  }
+
+  @Test("signing out clears the reader and what it stored")
+  func signOutClears() async throws {
     let model = reader()
     let engine = engine(model)
     try await add(model, "one")
@@ -138,17 +174,13 @@ struct SyncIntegrationTests {
     await settle()
     engine.signOut()
     await settle()
-    auth.nextUid = "bob"
-    engine.signIn(with: .google)
-    await settle()
-    #expect(engine.ui.value.report.status == .waiting)
-    #expect(bob.subscriptions.isEmpty)
-    engine.replaceLocal()
-    await settle()
     #expect(model.state.feeds.isEmpty)
-    #expect(bob.subscriptions.isEmpty)
-    #expect(model.state.selection == .all)
-    #expect(engine.ui.value.report.status == .synced)
+    #expect(model.state.entries.isEmpty)
+    #expect(store.feeds.isEmpty)
+    #expect(store.entries.isEmpty)
+    #expect(store.bodies.isEmpty)
+    #expect(try await model.nextRefresh() == nil)
+    #expect(alice.entries.count == 1)
   }
 
   @Test("a change made before sync has started still reaches the account")
@@ -175,7 +207,7 @@ struct SyncIntegrationTests {
     try await add(model, "one")
     engine.signIn(with: .google)
     await settle()
-    engine.signOut()
+    auth.expire()
     await settle()
     engine.signIn(with: .google)
     await settle()

@@ -468,7 +468,8 @@ async function refresh(feedIds: string[]): Promise<void> {
   );
 }
 
-function track(feeds: TrackedFeed[]): Promise<void> {
+/** Replace the tracked feeds; with `forget`, nothing is kept of the ones no longer listed. */
+function track(feeds: TrackedFeed[], forget: boolean): Promise<void> {
   return exclusive(async () => {
     const state = await loadState();
     const previous = {
@@ -482,9 +483,20 @@ function track(feeds: TrackedFeed[]): Promise<void> {
     const kept = new Set(tracked.map((feed) => feed.id));
     await chrome.storage.local.set({
       trackedIds: tracked.map((feed) => feed.id),
-      retired: next.retired,
+      retired: forget ? [] : next.retired,
       ...feedEntries(tracked),
     });
+    if (forget) {
+      const gone = [...waiting].filter((feedId) => !kept.has(feedId));
+      await chrome.storage.local.set({
+        inboxSeqs: Object.fromEntries(
+          Object.entries(state.inboxSeqs).filter(([feedId]) =>
+            kept.has(feedId),
+          ),
+        ),
+      });
+      await chrome.storage.local.remove(gone.map(inboxKey));
+    }
     await chrome.storage.local.remove(
       state.trackedIds.filter((feedId) => !kept.has(feedId)).map(feedKey),
     );
@@ -544,7 +556,7 @@ async function handle(request: ExtensionRequest): Promise<ExtensionResponse> {
     );
     response = { type: "fetched", ...(outcome ?? NO_ANSWER) };
   } else if (request.type === "track") {
-    await track(request.feeds);
+    await track(request.feeds, request.forget === true);
     await aimAlarm();
     response = { type: "tracked" };
   } else if (request.type === "refresh") {

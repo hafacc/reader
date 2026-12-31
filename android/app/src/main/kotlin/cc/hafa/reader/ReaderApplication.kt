@@ -11,7 +11,9 @@ import cc.hafa.reader.core.DUE_CHECK_MS
 import cc.hafa.reader.core.HttpFeedFetcher
 import cc.hafa.reader.core.ReaderModel
 import cc.hafa.reader.core.ReaderPreferences
+import cc.hafa.reader.core.sync.DueSignOut
 import cc.hafa.reader.core.sync.SyncEngine
+import cc.hafa.reader.core.sync.SyncPreferences
 import cc.hafa.reader.data.ReaderDatabase
 import cc.hafa.reader.data.RoomReaderStore
 import cc.hafa.reader.data.SharedReaderPreferences
@@ -74,6 +76,8 @@ class ReaderApplication : Application() {
     /** The reader's small choices on this device. */
     val preferences: ReaderPreferences by lazy { SharedReaderPreferences(this) }
 
+    private val syncPreferences: SyncPreferences by lazy { SharedSyncPreferences(this) }
+
     /** Everything the reader holds, for the whole process. */
     val model: ReaderModel by lazy {
         ReaderModel(
@@ -92,6 +96,7 @@ class ReaderApplication : Application() {
                 connectivity?.getNetworkCapabilities(connectivity.activeNetwork)
                     ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
             },
+            dueSignOut = DueSignOut(syncPreferences),
         )
     }
 
@@ -122,7 +127,6 @@ class ReaderApplication : Application() {
                 // the model keeps changes made until then.
                 model.load()
                 checkNotNull(firebase) { "Firebase could not start" }
-                val syncPreferences = SharedSyncPreferences(this@ReaderApplication)
                 // FirebaseAuth reads how Apple's page ended once, when created, and Firebase's screen writes it just before closing
                 if (syncPreferences.get(APPLE_PAGE_KEY) != null) {
                     readerShown.await()
@@ -131,7 +135,7 @@ class ReaderApplication : Application() {
                     auth = FirebaseAccountAuth(FirebaseAuth.getInstance(firebase), this@ReaderApplication, SyncConfig.WEB_CLIENT_ID, syncPreferences) {
                         shownActivity.get()
                     },
-                    backend = AndroidSyncBackend(this@ReaderApplication, FirebaseFirestore.getInstance(firebase)),
+                    backend = AndroidSyncBackend(this@ReaderApplication) { FirebaseFirestore.getInstance(firebase) },
                     host = model.syncHost,
                     preferences = syncPreferences,
                     scope = scope,

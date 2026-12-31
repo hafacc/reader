@@ -250,6 +250,16 @@ public actor CheckQueue {
     }
   }
 
+  /// Forget every check, saving nothing more: the answers of those still running are dropped.
+  /// Whoever waits for one goes on.
+  public func dropAll() {
+    let dropped = Array(checking.values)
+    queued = []
+    unsaved = []
+    dropped.forEach(release)
+    reportBusy()
+  }
+
   private func isInFlight(_ item: QueuedCheck) -> Bool {
     inFlight.contains { running in running === item }
   }

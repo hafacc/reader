@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
   freshState,
   listenFrom,
-  needsChoice,
+  missingFeeds,
+  mustCompare,
   parseState,
   pendingToSave,
   stateAfterStop,
@@ -16,6 +17,7 @@ describe("state", () => {
       merged: true,
       page: { published: 3, id: "x" },
       pending: ["a"],
+      bodies: ["b"],
       account: { retentionDays: 30, updatedAt: 9, stampedDays: 0 },
       restamp: { retentionDays: 30, chosenAt: 9, after: "entry-1" },
     };
@@ -42,15 +44,22 @@ test("the entry listener starts an overlap before the cursor", () => {
   expect(listenFrom(0, 1000)).toBe(0);
 });
 
-test("a different account waits for a choice only when this device holds data", () => {
-  expect(needsChoice("a", "b", true)).toBe(true);
-  expect(needsChoice("a", "b", false)).toBe(false);
-  expect(needsChoice("a", "a", true)).toBe(false);
-  expect(needsChoice("", "b", true)).toBe(false);
+test("an account is compared with the device unless it synced here last, or there are no feeds", () => {
+  expect(mustCompare("a", "b", true)).toBe(true);
+  expect(mustCompare("", "b", true)).toBe(true);
+  expect(mustCompare("a", "b", false)).toBe(false);
+  expect(mustCompare("a", "a", true)).toBe(false);
+});
+
+test("the feeds asked about are the device's the account lacks, none for an account with no feeds", () => {
+  const local = [{ id: "x" }, { id: "y" }, { id: "z" }];
+  expect(missingFeeds(local, new Set(["y"]))).toEqual(["x", "z"]);
+  expect(missingFeeds(local, new Set(["x", "y", "z", "w"]))).toEqual([]);
+  expect(missingFeeds(local, new Set())).toEqual([]);
 });
 
 describe("stopping", () => {
-  test("only an unfinished retention pass outlives a stop, with the retention it applies", () => {
+  test("only an unfinished retention pass and bodies still to upload outlive a stop", () => {
     const state = {
       ...freshState(),
       cursor: 5,
@@ -64,7 +73,10 @@ describe("stopping", () => {
       account: state.account,
       restamp: state.restamp,
     });
-    expect(stateAfterStop({ ...state, restamp: undefined })).toBeUndefined();
+    const plain = { ...state, restamp: undefined };
+    expect(stateAfterStop(plain)).toBeUndefined();
+    // the next first pass finds these entries in the account, and not that their text is missing
+    expect(stateAfterStop({ ...plain, bodies: ["b"] })?.bodies).toEqual(["b"]);
   });
 
   test("an older saved account without a stamp reads as never stamped", () => {

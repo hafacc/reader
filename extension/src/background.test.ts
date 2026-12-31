@@ -371,3 +371,18 @@ test("a wake takes along feeds nearly due and sets the timer for the next one", 
     periodInMinutes: 15,
   });
 });
+
+test("feeds the device was cleared of leave nothing behind, schedules and waiting articles included", async () => {
+  respond = (): Promise<Response> =>
+    Promise.resolve(new Response(RSS, { status: 200 }));
+  const feeds = [{ id: "feed", url: FEED_URL, empty: true }];
+  await ask({ type: "track", feeds });
+  await ask({ type: "checkDue" });
+  await settle();
+  await ask({ type: "track", feeds: [] });
+  // without being told to forget, it keeps the feed a while in case it returns
+  expect(JSON.stringify([...stored])).toContain(FEED_URL);
+  await ask({ type: "track", feeds: [], forget: true });
+  expect(JSON.stringify([...stored])).not.toContain("feed.example");
+  expect((await drained()).pulled).toEqual([]);
+});

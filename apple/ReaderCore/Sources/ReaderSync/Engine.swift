@@ -94,6 +94,10 @@ public protocol SyncBackend: AnyObject {
 
   /// The documents of one account.
   func store(for uid: String) -> any AccountStore
+
+  /// Remove every account's documents and unsent writes kept on this device, once nobody is signed
+  /// in; stores given out before must not be used again.
+  func clearCache() async throws
 }
 
 /// Why the last sign-in did not happen.
@@ -140,6 +144,16 @@ public struct SyncUi: Sendable, Equatable {
   /// Whether the last attempt to delete the account failed; while signed out, its data is gone but
   /// the account itself is not.
   public var deleteFailed = false
+  /// Whether an account signed in on a device with feeds of its own, which wait to be compared with
+  /// the account's or for the person's answer; nothing is sent or removed until then.
+  public var joining = false
+  /// How many of this device's feeds the account that signed in lacks, for the person to add or
+  /// remove; nil when there is nothing to ask.
+  public var missingFeeds: Int?
+  /// Whether signing out is under way.
+  public var signingOut = false
+  /// Whether signing out stopped to ask, since changes made here have not reached the account.
+  public var unsent = false
   /// Whether the account was deleted while Apple kept listing the app, which the person can remove.
   public var appleStillListed = false
 
@@ -151,6 +165,10 @@ public struct SyncUi: Sendable, Equatable {
     connectProblem: ConnectProblem? = nil,
     deleting: Bool = false,
     deleteFailed: Bool = false,
+    joining: Bool = false,
+    missingFeeds: Int? = nil,
+    signingOut: Bool = false,
+    unsent: Bool = false,
     appleStillListed: Bool = false
   ) {
     self.report = report
@@ -159,6 +177,10 @@ public struct SyncUi: Sendable, Equatable {
     self.connectProblem = connectProblem
     self.deleting = deleting
     self.deleteFailed = deleteFailed
+    self.joining = joining
+    self.missingFeeds = missingFeeds
+    self.signingOut = signingOut
+    self.unsent = unsent
     self.appleStillListed = appleStillListed
   }
 
@@ -168,9 +190,11 @@ public struct SyncUi: Sendable, Equatable {
   }
 }
 
-// Longest wait for written changes to reach the server, at sign-out (which it takes them only
-// before) and when the app leaves the screen.
+// Longest wait for changes to reach the server, at sign-out and when the app leaves the screen.
 private let pendingWritesWaitMs: Int64 = 5_000
+
+// Longest wait for the backend's own copy of an account to be removed, before going on without.
+private let cacheClearWaitMs: Int64 = 3_000
 
 /// Optional sign-in with Google or Apple and Firestore sync, following the signed-in account; the
 /// same rules as the web's `sync.svelte.ts` and `startFirebase`.
@@ -180,10 +204,15 @@ private let pendingWritesWaitMs: Int64 = 5_000
 /// feeds, a session just sends this device's changes and uploads the entries it found;
 /// `enterForeground()` adds the listeners and the pass over the account.
 ///
-/// A different account than the one this device last synced with, while the device holds data,
-/// waits for the person to choose: `replaceLocal()` replaces this device's data with that
-/// account's, or `signOut()` cancels the sign-in. One account's data is never sent to another.
-/// Changes made before anyone is known wait and go to the account that signs in.
+/// An account other than the one this device last synced with, signing in while the device has
+/// feeds, is compared first. When it follows feeds but lacks some of these, `SyncUi.missingFeeds`
+/// asks the person to choose: `addLocal()` merges this device's data into the account,
+/// `replaceLocal()` replaces it with the account's, and `cancelSignIn()` signs out. Until then
+/// nothing is sent or removed. Changes made before anyone is known wait and go to the account that
+/// is signed in.
+///
+/// `signOut()` clears this device once everything here has reached the account, and asks first when
+/// it has not. A sign-in that ends in any other way leaves the device's data alone.
 ///
 /// ```swift
 /// let engine = SyncEngine(
@@ -205,14 +234,21 @@ public final class SyncEngine: SyncSink {
   private var foreground: Bool
   private var session: Session?
   private var uid: String?
-  private var waiting = false
-  private var replacing = false
+  // Reads which feeds the account follows while `joining`.
+  private var asking: Task<Void, Never>?
+  // The feeds it follows, once read, and whether what to do with the device's is decided.
+  private var followed: Set<String>?
+  private var decided = false
+  // Whether the last such read failed.
+  private var askFailed = false
+  // The sign-out last under way, which the next sign-in waits for.
+  private var leaving: Task<Void, Never>?
   // Changes made before the first answer about who is signed in.
   private var early: [LocalChange] = []
   // Whether that first answer has been handled.
   private var authHeard = false
-  // Changes made while the account is being deleted, sent if that fails.
-  private var heldForDelete: [LocalChange]?
+  // Changes made while the account is being deleted or signed out, sent if that fails.
+  private var held: [LocalChange]?
 
   /// What the sync section shows.
   public let ui = WatchedValue(SyncUi(report: SyncReport(status: .connecting)))
@@ -237,6 +273,7 @@ public final class SyncEngine: SyncSink {
     foreground = !inBackground
     let authStates = auth.state.updates()
     tasks.launch { [weak self] in
+      await self?.finishLeaving()
       for await next in authStates {
         self?.onAuth(next)
       }
@@ -246,6 +283,7 @@ public final class SyncEngine: SyncSink {
       for await available in onlineStates {
         if available {
           self?.session?.retryCreates()
+          self?.session?.retryBodies()
         }
         self?.report()
       }
@@ -253,23 +291,30 @@ public final class SyncEngine: SyncSink {
   }
 
   private func onAuth(_ next: AuthState) {
-    if next.known && next.uid != uid {
+    if next.known && (next.uid != uid || !authHeard) {
       session?.stop()
       session = nil
+      endJoining()
+      ui.value.unsent = false
       uid = next.uid
-      if let signedIn = next.uid {
-        waiting = needsChoice(
-          lastUid: preferences.get(accountKey) ?? "", uid: signedIn,
-          hasData: hasLocalData(host.local()))
-        if !waiting {
-          begin(signedIn, changes: [])
+      let last = preferences.get(accountKey)
+      if let account = next.uid {
+        let local = host.local()
+        if last == account || (local.feeds.isEmpty && (last == nil || local.tombstones.isEmpty)) {
+          begin(account, changes: [])
+        } else if local.feeds.isEmpty {
+          ui.value.joining = true
+          merge(into: account)
+        } else {
+          join(account)
         }
-      } else {
-        waiting = false
+      } else if let last {
+        // nothing made here while signed out is noted, so the next sign-in compares everything
+        forgetProgress(preferences, uid: last)
       }
     }
     if next.known {
-      // signed out, or waiting for a choice: early changes are dropped, as later ones would be
+      // signed out or joining: early changes are dropped, as later ones are; merging finds them
       if let session {
         for change in early {
           session.queue(change)
@@ -281,8 +326,88 @@ public final class SyncEngine: SyncSink {
     report()
   }
 
+  /// Find out which of this device's feeds `account` lacks, trying until it answers, and ask about
+  /// them, or start syncing when there is nothing to ask.
+  private func join(_ account: String) {
+    ui.value.joining = true
+    askFailed = false
+    followed = nil
+    decided = false
+    asking?.cancel()
+    asking = tasks.launch {
+      while self.followed == nil && !Task.isCancelled {
+        do {
+          let found = try await self.backend.store(for: account).followedFeeds()
+          if !Task.isCancelled {
+            self.followed = found
+            self.compare(with: account)
+          }
+        } catch {
+          if !Task.isCancelled {
+            syncLogger.debug("could not read the account's feeds: \(error)")
+            self.askFailed = true
+            self.report()
+            try? await waitToRetry(
+              online: self.backend.online, milliseconds: self.timing.retryMs, clock: self.clock)
+          }
+        }
+      }
+    }
+  }
+
+  /// Ask about this device's feeds that `account` lacks, or merge when there are none.
+  private func compare(with account: String) {
+    if let followed, !decided {
+      let missing = missingFeeds(host.local().feeds, followed: followed)
+      if missing.isEmpty {
+        merge(into: account)
+      } else {
+        ui.value.missingFeeds = missing.count
+      }
+      report()
+    }
+  }
+
+  /// Sync `account` with what this device has, the feeds it lacks counting as changed now, so its
+  /// old removals do not take them away.
+  private func merge(into account: String) {
+    let renewed = Set(host.local().feeds.map(\.id)).subtracting(followed ?? [])
+    decided = true
+    ui.value.missingFeeds = nil
+    tasks.launch {
+      if !renewed.isEmpty {
+        await self.host.renewFeeds(renewed)
+      }
+      if self.preferences.get(accountKey) != nil {
+        // removed under another account, so not for this one
+        await self.host.forgetRemovals()
+      }
+      if self.uid == account && self.joining {
+        self.endJoining()
+        self.begin(account, changes: [])
+      }
+      self.report()
+    }
+  }
+
+  private var joining: Bool { ui.value.joining }
+
+  private func endJoining() {
+    asking?.cancel()
+    asking = nil
+    askFailed = false
+    followed = nil
+    decided = false
+    ui.value.joining = false
+    ui.value.missingFeeds = nil
+  }
+
   private func begin(_ account: String, changes: [LocalChange]) {
-    preferences.set(accountKey, account)
+    if preferences.get(accountKey) != account {
+      // saved progress is of data this device may no longer have
+      preferences.set(stateKey(account), nil)
+      preferences.set(accountKey, account)
+    }
     let started = Session(
       store: backend.store(for: account), uid: account, host: host, preferences: preferences,
       online: backend.online, clock: clock, onStatus: { [weak self] in self?.report() },
@@ -314,14 +439,16 @@ public final class SyncEngine: SyncSink {
 
   private func status() -> SyncStatus {
     let known = auth.state.value
-    if !known.known {
+    if !known.known || !authHeard {
       return .connecting
     } else if known.uid == nil {
       return .off
-    } else if waiting {
+    } else if ui.value.missingFeeds != nil {
       return .waiting
     } else if !backend.online.value {
       return .offline
+    } else if joining {
+      return askFailed ? .error : .connecting
     } else if session?.failed == true {
       return .error
     } else if session?.busy == true {
@@ -354,7 +481,12 @@ public final class SyncEngine: SyncSink {
     ui.value.deleteFailed = false
     ui.value.appleStillListed = false
     tasks.launch {
+      await self.leaving?.value
       do {
+        try await self.clearDevice()
+        if self.uid == nil {
+          await self.clearCache()
+        }
         if try await self.auth.signIn(with: provider) == .emailInUse {
           self.ui.value.signInProblem = .emailInUse
         }
@@ -415,53 +547,188 @@ public final class SyncEngine: SyncSink {
     }
   }
 
-  /// With a different account waiting, replace this device's data with that account's, and sync
-  /// it.
+  /// Add this device's feeds and reading to the account that signed in, and sync it.
+  public func addLocal() {
+    if let account = uid, followed != nil, joining, !decided {
+      merge(into: account)
+      report()
+    }
+  }
+
+  /// Replace this device's data with that of the account that signed in, and sync it.
   public func replaceLocal() {
-    // taken at once, so a second tap does nothing
-    if waiting, let account = uid, !replacing {
-      replacing = true
+    // the question goes at once, so a second tap does nothing
+    if let account = uid, joining, !decided, let missing = ui.value.missingFeeds {
+      decided = true
+      ui.value.missingFeeds = nil
       tasks.launch {
         do {
           try await self.host.clear()
-          self.waiting = false
-          // this account's saved progress belonged to data that is gone now; a retention pass
-          // still has to finish
-          forgetProgress(self.preferences, uid: account)
           // the account may have signed out meanwhile
-          if self.uid == account && self.session == nil {
+          if self.uid == account && self.joining {
+            self.endJoining()
             self.begin(account, changes: [])
           }
         } catch is CancellationError {
         } catch {
-          // still waiting, so the person can try again
           syncLogger.warning("could not replace this device's data: \(error)")
+          // asked again, so the person can try again
+          if self.uid == account && self.joining {
+            self.decided = false
+            self.ui.value.missingFeeds = missing
+          }
         }
-        self.replacing = false
         self.report()
       }
     }
   }
 
-  /// Sign out after sending what is queued, waiting a few seconds when online for it to reach the
-  /// server, which takes it only while signed in; everything stays on this device.
+  /// Sign out of an account not joined to this device yet, leaving both as they were.
+  public func cancelSignIn() {
+    if let account = uid, joining, !decided {
+      // still joining until signed out, so nothing is sent meanwhile
+      asking?.cancel()
+      decided = true
+      ui.value.missingFeeds = nil
+      tasks.launch {
+        do {
+          try await self.auth.signOut()
+        } catch {
+          syncLogger.warning("could not cancel the sign-in: \(error)")
+          if self.uid == account && self.joining {
+            self.join(account)
+          }
+        }
+        self.report()
+      }
+    }
+  }
+
+  /// Sign out and clear this device, once everything made here has reached the account.
+  ///
+  /// Queued changes are sent first and given a few seconds to arrive. When some have not, the
+  /// account stays signed in and syncing, and `SyncUi.unsent` asks for ``staySignedIn()`` or
+  /// ``signOutAnyway()``.
   public func signOut() {
-    waiting = false
-    let account = uid
-    session?.flushNow()
+    if let account = uid, let session, !ui.value.signingOut, !ui.value.deleting {
+      ui.value.signingOut = true
+      ui.value.unsent = false
+      leaving = tasks.launch {
+        let landed = await session.land(within: pendingWritesWaitMs)
+        // the sign-in may have ended by itself meanwhile, which clears nothing
+        if self.session === session {
+          if landed && session.nothingWaits {
+            await self.leave(account)
+          } else {
+            self.ui.value.unsent = true
+          }
+        }
+        self.ui.value.signingOut = false
+        self.report()
+      }
+    }
+  }
+
+  /// Stay signed in after all, with changes still on their way.
+  public func staySignedIn() {
+    ui.value.unsent = false
+  }
+
+  /// Sign out and clear this device, losing the changes that have not reached the account.
+  public func signOutAnyway() {
+    if let account = uid, session != nil, ui.value.unsent {
+      ui.value.unsent = false
+      ui.value.signingOut = true
+      leaving = tasks.launch {
+        await self.leave(account)
+        self.ui.value.signingOut = false
+        self.report()
+      }
+    }
+  }
+
+  /// Sign out of `account`, then clear this device; it is remembered that clearing is due, so a
+  /// process that ends in between finishes at its next start.
+  private func leave(_ account: String) async {
+    preferences.set(clearKey, account)
     session?.stop()
     session = nil
-    tasks.launch {
+    held = []
+    do {
+      try await auth.signOut()
+      held = nil
+      uid = nil
+      try await clearDevice()
+    } catch {
+      let changes = held ?? []
+      held = nil
+      if uid == account {
+        syncLogger.warning("sign-out failed: \(error)")
+        preferences.set(clearKey, nil)
+        begin(account, changes: changes)
+      } else {
+        syncLogger.warning("this device is still to be cleared: \(error)")
+      }
+    }
+  }
+
+  /// Clear this device of the account it was signed out of, if that is due.
+  private func clearDevice() async throws {
+    if let account = preferences.get(clearKey) {
+      try await host.clear()
+      preferences.set(stateKey(account), nil)
+      preferences.set(accountKey, nil)
+      preferences.set(cacheKey, account)
+      preferences.set(clearKey, nil)
+      await clearCache()
+    }
+  }
+
+  /// Remove the backend's own copy of an account signed out of, if that is due; it stays due when
+  /// that fails.
+  private func clearCache() async {
+    if preferences.get(cacheKey) != nil {
       do {
-        if let account, self.backend.online.value {
-          try await self.awaitPendingWrites(account)
+        try await untilTimeout(milliseconds: cacheClearWaitMs, clock: clock) {
+          try await self.backend.clearCache()
+          // here, since running out of time ends the wait without an error
+          self.preferences.set(cacheKey, nil)
         }
-        try await self.auth.signOut()
-      } catch is CancellationError {
+      } catch {
+        syncLogger.warning("could not clear the saved copy of the account: \(error)")
+      }
+    }
+  }
+
+  /// Finish a sign-out that ended before this device or the backend's own copy of the account was
+  /// cleared, before anyone is followed.
+  private func finishLeaving() async {
+    if let account = preferences.get(clearKey) {
+      for await known in auth.state.updates() where known.known {
+        break
+      }
+      do {
+        if auth.state.value.uid == account {
+          try await auth.signOut()
+        }
       } catch {
         syncLogger.warning("sign-out failed: \(error)")
       }
-      self.report()
+      do {
+        try await clearDevice()
+      } catch {
+        syncLogger.warning("this device is still to be cleared: \(error)")
+      }
+    } else if preferences.get(cacheKey) != nil {
+      for await known in auth.state.updates() where known.known {
+        break
+      }
+      if auth.state.value.uid == nil {
+        await clearCache()
+      } else {
+        // it holds the changes of whoever signed in since too
+        preferences.set(cacheKey, nil)
+      }
     }
   }
 
@@ -482,10 +749,11 @@ public final class SyncEngine: SyncSink {
   /// entries and settings in Firestore, this device's sync progress for it, and the sign-in
   /// itself, then sign out.
   ///
-  /// Shared article text stays, and so does everything on this device. Closing the sign-in that
+  /// Shared article text stays, and so does everything on this device but the record of what was
+  /// removed. Closing the sign-in that
   /// confirms it changes nothing.
   public func deleteAccount() {
-    if let account = uid {
+    if let account = uid, !ui.value.signingOut {
       ui.value.deleting = true
       ui.value.deleteFailed = false
       ui.value.appleStillListed = false
@@ -497,6 +765,8 @@ public final class SyncEngine: SyncSink {
           // before anything stops, so closing it leaves sync as it was
           if try await self.auth.confirm(with: provider) {
             let forgotten = try await self.emptyAccount(account, confirmedWith: provider)
+            // before the account is forgotten, so they never reach the next one
+            await self.host.forgetRemovals()
             if self.preferences.get(accountKey) == account {
               self.preferences.set(accountKey, nil)
             }
@@ -525,12 +795,12 @@ public final class SyncEngine: SyncSink {
     _ account: String, confirmedWith provider: AccountProvider
   ) async throws -> Bool {
     var emptied = false
-    let wasWaiting = waiting
-    waiting = false
+    let wasJoining = joining
+    endJoining()
     // nothing may be written back while the account is emptied
     session?.stop()
     session = nil
-    heldForDelete = []
+    held = []
     do {
       var forgotten = try await revokeApple(confirmedWith: provider)
       try await backend.store(for: account).deleteAccountData()
@@ -546,16 +816,17 @@ public final class SyncEngine: SyncSink {
           throw DeleteError.notRecent
         }
       }
-      heldForDelete = nil
+      held = nil
       return forgotten
     } catch {
-      let held = heldForDelete ?? []
-      heldForDelete = nil
+      let changes = held ?? []
+      held = nil
       // still signed in with the account intact: carry on syncing, so the status stays true
       if !emptied && uid == account && session == nil {
-        waiting = wasWaiting
-        if !waiting {
-          begin(account, changes: held)
+        if wasJoining {
+          join(account)
+        } else {
+          begin(account, changes: changes)
         }
       }
       if emptied {
@@ -613,8 +884,11 @@ public final class SyncEngine: SyncSink {
   public func queue(_ change: LocalChange) {
     if !authHeard {
       early.append(change)
-    } else if heldForDelete != nil {
-      heldForDelete?.append(change)
+    } else if held != nil {
+      held?.append(change)
+    } else if let account = uid, joining {
+      // merging finds it on this device; it may change what is asked
+      compare(with: account)
     } else {
       session?.queue(change)
     }
@@ -630,7 +904,7 @@ public final class SyncEngine: SyncSink {
   /// matching.
   public func fetchBody(hash: String) async -> String {
     var text = ""
-    if let account = uid, !hash.isEmpty, !waiting {
+    if let account = uid, !hash.isEmpty, !joining {
       do {
         text = try await backend.store(for: account).readBody(hash: hash)
       } catch {

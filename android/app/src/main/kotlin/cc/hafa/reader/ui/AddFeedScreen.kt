@@ -401,9 +401,7 @@ private fun SignInPrompt(onSignIn: (AccountProvider) -> Unit) {
     ) {
         Text(stringResource(R.string.first_sign_in_line), fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 24.sp, color = colors.text)
         Text(stringResource(R.string.first_sign_in), fontSize = 14.sp, lineHeight = 20.sp, color = colors.text)
-        for (provider in AccountProvider.entries) {
-            ProviderButton(provider, onClick = { onSignIn(provider) })
-        }
+        ProviderButtons(onSignIn)
     }
 }
 

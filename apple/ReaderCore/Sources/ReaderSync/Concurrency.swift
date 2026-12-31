@@ -149,6 +149,22 @@ private final class Race {
   }
 }
 
+/// Wait until the network is back, or, with one already, until `milliseconds` pass; at most that
+/// long either way.
+@MainActor
+func waitToRetry(online: WatchedValue<Bool>, milliseconds: Int64, clock: any SyncClock) async throws
+{
+  if online.value {
+    try await clock.sleep(milliseconds: milliseconds)
+  } else {
+    try await untilTimeout(milliseconds: milliseconds, clock: clock) {
+      for await available in online.updates() where available {
+        break
+      }
+    }
+  }
+}
+
 /// Run `operation` until it finishes or `milliseconds` pass, whichever is first; its error is thrown.
 ///
 /// Unlike a task group, this does not wait for an operation that ignores cancellation.

@@ -131,23 +131,588 @@ struct SyncEngineTests {
     #expect(body.contains("About one"))
   }
 
-  @Test("another account waits for a choice, and replacing takes only that account's data")
-  func otherAccountWaits() async {
+  /// Give `account` a feed this device does not have.
+  private func follow(_ account: FakeAccount, _ url: String = "https://b.example/feed") {
+    account.subscriptions[feedId(url)] = SubscriptionDocument(
+      url: url, title: url, folder: "", renamed: false, icon: "", siteUrl: "", updatedAt: 1,
+      deleted: false)
+  }
+
+  /// Sign in to `alice`, which follows a feed this device lacks, with one feed here.
+  private func askingEngine() async -> SyncEngine {
     let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    follow(alice)
+    engine.signIn(with: .google)
+    await settle()
+    return engine
+  }
+
+  @Test("signing in with feeds the account lacks asks before anything is sent or removed")
+  func missingFeedsAsk() async {
+    let engine = await askingEngine()
+    #expect(engine.ui.value.report.status == .waiting)
+    #expect(engine.ui.value.missingFeeds == 1)
+    reader.toggleStar(reader.entries[0].id)
+    engine.flushNow()
+    await settle()
+    #expect(alice.commits == 0)
+    #expect(alice.bodies.isEmpty)
+    #expect(alice.listenerCount == 0)
+    #expect(reader.feeds.map(\.url) == [address])
+  }
+
+  @Test("adding this device's feeds merges them, with what changed while asking")
+  func addLocalMerges() async {
+    let engine = await askingEngine()
+    reader.toggleStar(reader.entries[0].id)
+    engine.addLocal()
+    await settle()
+    #expect(alice.subscriptions.count == 2)
+    #expect(onlyEntry(alice)?.starred == true)
+    #expect(reader.feeds.count == 2)
+    #expect(engine.ui.value.report.status == .synced)
+    #expect(engine.ui.value.missingFeeds == nil)
+    #expect(!engine.ui.value.joining)
+  }
+
+  @Test("adding a feed the account removed before keeps it")
+  func addedFeedOutlivesRemoval() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    follow(alice)
+    let id = feedId(address)
+    alice.subscriptions[id] = subscriptionTombstone(reader.now + 1_000)
+    reader.now += 2_000
+    engine.signIn(with: .google)
+    await settle()
+    #expect(engine.ui.value.missingFeeds == 1)
+    engine.addLocal()
+    await settle()
+    #expect(reader.feeds.contains { feed in feed.id == id })
+    #expect(alice.subscriptions[id]?.deleted == false)
+    #expect(alice.entries.count == 1)
+  }
+
+  @Test(
+    "feeds merged without a question outlive the account's old removals", arguments: [true, false])
+  func mergedFeedsOutliveRemoval(_ remembersOther: Bool) async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    if remembersOther {
+      auth.nextUid = "bob"
+      engine.signIn(with: .google)
+      await settle()
+      auth.expire()
+      await settle()
+      auth.nextUid = "alice"
+    }
+    let id = feedId(address)
+    alice.subscriptions[id] = subscriptionTombstone(reader.now + 1_000)
+    reader.now += 2_000
+    engine.signIn(with: .google)
+    await settle()
+    #expect(engine.ui.value.report.status == .synced)
+    #expect(reader.feeds.map(\.id) == [id])
+    #expect(alice.subscriptions[id]?.deleted == false)
+  }
+
+  @Test("removals made before the account was deleted delete nothing in the next")
+  func removalsForgottenAfterDelete() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .google)
+    await settle()
+    reader.removeFeed(feedId(address))
+    await settle()
+    #expect(!reader.tombstones.isEmpty)
+    engine.deleteAccount()
+    await settle()
+    #expect(auth.deleted)
+    #expect(reader.tombstones.isEmpty)
+    follow(bob, address)
+    auth.nextUid = "bob"
+    engine.signIn(with: .google)
+    await settle()
+    #expect(bob.subscriptions[feedId(address)]?.deleted == false)
+    #expect(reader.feeds.count == 1)
+  }
+
+  @Test("removals made under the last account delete nothing in another", arguments: [true, false])
+  func removalsStayBehind(_ hasFeeds: Bool) async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    if hasFeeds {
+      reader.addFeed("https://b.example/feed", items: [])
+    }
+    engine.signIn(with: .google)
+    await settle()
+    reader.removeFeed(feedId(address))
+    await settle()
+    auth.expire()
+    await settle()
+    #expect(!reader.tombstones.isEmpty)
+    follow(bob, address)
+    follow(bob)
+    auth.nextUid = "bob"
+    engine.signIn(with: .google)
+    await settle()
+    #expect(engine.ui.value.report.status == .synced)
+    #expect(bob.subscriptions[feedId(address)]?.deleted == false)
+    #expect(reader.feeds.count == 2)
+  }
+
+  @Test("removals made while signed out still go to the first account")
+  func ownRemovalsSent() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    reader.removeFeed(feedId(address))
+    follow(alice, address)
+    engine.signIn(with: .google)
+    await settle()
+    #expect(alice.subscriptions[feedId(address)]?.deleted == true)
+  }
+
+  @Test("a feed added or removed while asking changes what is asked")
+  func questionFollowsFeeds() async {
+    let engine = await askingEngine()
+    reader.addFeed("https://c.example/feed", items: [])
+    #expect(engine.ui.value.missingFeeds == 2)
+    reader.removeFeed(feedId("https://c.example/feed"))
+    reader.removeFeed(feedId(address))
+    await settle()
+    #expect(engine.ui.value.missingFeeds == nil)
+    #expect(engine.ui.value.report.status == .synced)
+  }
+
+  @Test("article texts still to upload are remembered across a restart, and signing out asks")
+  func bodiesRemembered() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one", "two"])
+    alice.failingBodyLookups = 1_000
+    engine.signIn(with: .google)
+    await settle()
+    #expect(alice.entries.count == 2)
+    #expect(alice.bodies.isEmpty)
+    engine.close()
+    let restarted = self.engine(auth: FakeAuth(signedIn: "alice"))
+    await settle()
+    #expect(restarted.ui.value.report.status == .synced)
+    restarted.signOut()
+    await settle()
+    #expect(restarted.ui.value.unsent)
+    #expect(reader.entries.count == 2)
+    restarted.staySignedIn()
+    alice.failingBodyLookups = 0
+    restarted.signOut()
+    await settle()
+    #expect(alice.bodies.count == 2)
+    #expect(restarted.ui.value.report.status == .off)
+    #expect(reader.entries.isEmpty)
+  }
+
+  @Test("article texts still to upload outlast a sign-in that ends by itself")
+  func bodiesOutlastExpiry() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    alice.failingBodyLookups = 1_000
+    engine.signIn(with: .google)
+    await settle()
+    auth.expire()
+    await settle()
+    alice.failingBodyLookups = 0
+    engine.signIn(with: .google)
+    await settle()
+    #expect(alice.bodies.count == 1)
+  }
+
+  @Test("removing this device's feeds takes only the account's data")
+  func replaceLocalTakesAccount() async {
+    let engine = await askingEngine()
+    engine.replaceLocal()
+    await settle()
+    #expect(reader.feeds.map(\.url) == ["https://b.example/feed"])
+    #expect(reader.entries.isEmpty)
+    #expect(alice.subscriptions.count == 1)
+    #expect(alice.entries.isEmpty)
+    #expect(engine.ui.value.report.status == .synced)
+  }
+
+  @Test("removing that fails asks again")
+  func replaceLocalFails() async {
+    let engine = await askingEngine()
+    reader.failingClears = 1
+    engine.replaceLocal()
+    await settle()
+    #expect(engine.ui.value.missingFeeds == 1)
+    #expect(alice.listenerCount == 0)
+    engine.replaceLocal()
+    await settle()
+    #expect(reader.feeds.map(\.url) == ["https://b.example/feed"])
+  }
+
+  @Test("canceling the sign-in signs out and leaves the device and the account alone")
+  func cancelKeepsData() async {
+    let engine = await askingEngine()
+    engine.cancelSignIn()
+    await settle()
+    #expect(engine.ui.value.report.status == .off)
+    #expect(!engine.ui.value.joining)
+    #expect(auth.state.value.uid == nil)
+    #expect(reader.feeds.map(\.url) == [address])
+    #expect(reader.entries.count == 1)
+    #expect(alice.commits == 0)
+    #expect(syncPreferences.get(accountKey) == nil)
+    #expect(syncPreferences.get(clearKey) == nil)
+  }
+
+  @Test("the question is asked again when the app starts again")
+  func askedAgainAfterRestart() async {
+    let engine = await askingEngine()
+    engine.close()
+    let restarted = self.engine(auth: FakeAuth(signedIn: "alice"))
+    await settle()
+    #expect(restarted.ui.value.missingFeeds == 1)
+    #expect(alice.commits == 0)
+  }
+
+  @Test("nothing is asked when the account has every feed here, or none at all")
+  func nothingToAsk() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    follow(alice)
+    follow(alice, address)
+    engine.signIn(with: .google)
+    await settle()
+    #expect(engine.ui.value.report.status == .synced)
+    #expect(alice.entries.count == 1)
+    auth.expire()
+    await settle()
+    auth.nextUid = "bob"
+    engine.signIn(with: .google)
+    await settle()
+    #expect(engine.ui.value.report.status == .synced)
+    #expect(bob.subscriptions.count == 2)
+  }
+
+  @Test("another account than the last asks about this device's feeds too")
+  func otherAccountAsks() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .google)
+    await settle()
+    auth.expire()
+    await settle()
+    follow(bob)
+    auth.nextUid = "bob"
+    engine.signIn(with: .google)
+    await settle()
+    #expect(engine.ui.value.missingFeeds == 1)
+    #expect(bob.commits == 0)
+  }
+
+  @Test("an account that cannot be read is tried again, and the sign-in can be canceled meanwhile")
+  func unreadAccountWaits() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    follow(alice)
+    alice.offline = true
+    engine.signIn(with: .google)
+    await settle()
+    #expect(engine.ui.value.joining)
+    #expect(engine.ui.value.missingFeeds == nil)
+    #expect(engine.ui.value.report.status == .error)
+    engine.cancelSignIn()
+    await settle()
+    #expect(engine.ui.value.report.status == .off)
+    #expect(reader.feeds.count == 1)
+    engine.signIn(with: .google)
+    await settle()
+    alice.offline = false
+    await settle()
+    #expect(engine.ui.value.missingFeeds == 1)
+    #expect(alice.commits == 0)
+  }
+
+  @Test("signing out clears this device, its progress and the saved copy of the account")
+  func signOutClears() async {
+    let backend = FakeBackend(["alice": alice])
+    let engine = SyncEngine(
+      auth: auth, backend: backend, host: reader, preferences: syncPreferences, clock: clock,
+      timing: timing)
+    reader.sync = engine
     reader.addFeed(address, items: ["one"])
     engine.signIn(with: .google)
     await settle()
     engine.signOut()
     await settle()
+    #expect(engine.ui.value.report.status == .off)
+    #expect(!engine.ui.value.signingOut)
+    #expect(reader.local() == LocalData(feeds: [], entries: [], settings: [:], tombstones: [:]))
+    #expect(syncPreferences.values.isEmpty)
+    #expect(backend.cacheClears == 1)
+    #expect(alice.subscriptions.count == 1)
+    #expect(alice.entries.count == 1)
+  }
+
+  @Test("changes that have not reached the account ask before signing out, and staying carries on")
+  func unsentChangesAsk() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .google)
+    await settle()
+    alice.offline = true
+    reader.toggleStar(reader.entries[0].id)
+    engine.signOut()
+    await clock.advance(by: 4_000)
+    #expect(engine.ui.value.signingOut)
+    #expect(!engine.ui.value.unsent)
+    await settle()
+    #expect(engine.ui.value.unsent)
+    #expect(!engine.ui.value.signingOut)
+    #expect(auth.state.value.uid == "alice")
+    #expect(reader.feeds.count == 1)
+    // made while the question is open
+    reader.changeSettings("all") { settings in settings.hideWords = ["x"] }
+    engine.staySignedIn()
+    #expect(!engine.ui.value.unsent)
+    alice.offline = false
+    await settle()
+    #expect(onlyEntry(alice)?.starred == true)
+    #expect(alice.settings["all"]?.hideWords == ["x"])
+    #expect(engine.ui.value.report.status == .synced)
+    engine.signOut()
+    await settle()
+    #expect(engine.ui.value.report.status == .off)
+    #expect(reader.feeds.isEmpty)
+  }
+
+  @Test("signing out anyway clears this device, and its changes reach no other account")
+  func signOutAnyway() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .google)
+    await settle()
+    alice.failingCommits = 1_000
+    reader.toggleStar(reader.entries[0].id)
+    engine.signOut()
+    await settle()
+    #expect(engine.ui.value.unsent)
+    engine.signOutAnyway()
+    await settle()
+    #expect(engine.ui.value.report.status == .off)
+    #expect(!engine.ui.value.unsent)
+    #expect(reader.feeds.isEmpty)
+    #expect(syncPreferences.values.isEmpty)
     auth.nextUid = "bob"
     engine.signIn(with: .google)
     await settle()
-    #expect(engine.ui.value.report.status == .waiting)
+    #expect(engine.ui.value.report.status == .synced)
     #expect(bob.subscriptions.isEmpty)
-    engine.replaceLocal()
+    #expect(bob.entries.isEmpty)
+  }
+
+  @Test("with nothing waiting, signing out needs no network")
+  func signOutOffline() async {
+    let backend = FakeBackend(["alice": alice])
+    let engine = SyncEngine(
+      auth: auth, backend: backend, host: reader, preferences: syncPreferences, clock: clock,
+      timing: timing)
+    reader.sync = engine
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .google)
+    await settle()
+    backend.online.value = false
+    alice.offline = true
+    engine.signOut()
+    await clock.runCurrent()
+    #expect(engine.ui.value.report.status == .off)
+    #expect(reader.feeds.isEmpty)
+  }
+
+  @Test("a first upload under way counts as not having reached the account")
+  func firstUploadAsks() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    alice.failingCommits = 1_000
+    engine.signIn(with: .google)
+    await settle()
+    engine.signOut()
+    await settle()
+    #expect(engine.ui.value.unsent)
+    #expect(reader.entries.count == 1)
+  }
+
+  @Test("a sign-in that ends by itself keeps this device's data, even while asking")
+  func expiredKeepsData() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .google)
+    await settle()
+    alice.failingCommits = 1_000
+    reader.toggleStar(reader.entries[0].id)
+    engine.signOut()
+    await settle()
+    #expect(engine.ui.value.unsent)
+    auth.expire()
+    await settle()
+    #expect(!engine.ui.value.unsent)
+    #expect(engine.ui.value.report.status == .off)
+    #expect(reader.feeds.count == 1)
+    #expect(syncPreferences.get(accountKey) == "alice")
+    // the same account carries on without a question, and takes what changed
+    follow(alice)
+    alice.failingCommits = 0
+    engine.signIn(with: .google)
+    await settle()
+    #expect(engine.ui.value.report.status == .synced)
+    #expect(onlyEntry(alice)?.starred == true)
+  }
+
+  @Test("articles found after the sign-in ended while the app was closed are uploaded later")
+  func foundWhileSignedOutUploaded() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .google)
+    await settle()
+    engine.close()
+    // the app starts with nobody signed in
+    let restarted = self.engine()
+    auth.expire()
+    await settle()
+    reader.refresh(address, title: address, items: ["one", "two"])
+    restarted.signIn(with: .google)
+    await settle()
+    #expect(alice.entries.count == 2)
+  }
+
+  @Test("a sign-out that ended before clearing is finished when the app starts again")
+  func clearFinishesAfterRestart() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .google)
+    await settle()
+    reader.failingClears = 1
+    engine.signOut()
+    await settle()
+    #expect(syncPreferences.get(clearKey) == "alice")
+    #expect(!reader.feeds.isEmpty)
+    engine.close()
+    let restarted = self.engine(auth: FakeAuth())
     await settle()
     #expect(reader.feeds.isEmpty)
+    #expect(syncPreferences.values.isEmpty)
+    #expect(restarted.ui.value.report.status == .off)
+  }
+
+  private func start(_ backend: FakeBackend, auth: FakeAuth) -> SyncEngine {
+    let engine = SyncEngine(
+      auth: auth, backend: backend, host: reader, preferences: syncPreferences, clock: clock,
+      timing: timing)
+    reader.sync = engine
+    return engine
+  }
+
+  @Test("a saved copy of the account that could not be cleared is cleared at the next start")
+  func cacheClearedAfterRestart() async {
+    let backend = FakeBackend(["alice": alice])
+    let engine = start(backend, auth: auth)
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .google)
+    await settle()
+    backend.failingCacheClears = 2
+    engine.signOut()
+    await settle()
+    #expect(engine.ui.value.report.status == .off)
+    #expect(reader.feeds.isEmpty)
+    for (clears, due) in [(2, true), (3, false), (3, false)] {
+      let restarted = start(backend, auth: FakeAuth())
+      await settle()
+      #expect(restarted.ui.value.report.status == .off)
+      #expect(backend.cacheClears == clears)
+      #expect((syncPreferences.get(cacheKey) != nil) == due)
+      restarted.close()
+    }
+  }
+
+  @Test("a saved copy that never clears holds up neither starting nor signing in for long")
+  func hangingCacheClear() async {
+    let backend = FakeBackend(["alice": alice])
+    backend.cacheClearHangs = true
+    syncPreferences.set(cacheKey, "alice")
+    let engine = start(backend, auth: auth)
+    await settle()
+    #expect(engine.ui.value.report.status == .off)
+    #expect(syncPreferences.get(cacheKey) != nil)
+    engine.signIn(with: .google)
+    await settle()
+    #expect(engine.ui.value.report.status == .synced)
+    #expect(backend.cacheClears == 2)
+  }
+
+  @Test("a saved copy is left alone once someone has signed in, since it holds their changes")
+  func cacheKeptForNextAccount() async {
+    let backend = FakeBackend(["alice": alice])
+    syncPreferences.set(cacheKey, "bob")
+    let engine = start(backend, auth: FakeAuth(signedIn: "alice"))
+    await settle()
+    #expect(engine.ui.value.report.status == .synced)
+    #expect(backend.cacheClears == 0)
+    #expect(syncPreferences.get(cacheKey) == nil)
+  }
+
+  @Test("an app closed just before signing out signs out and clears when it starts again")
+  func signOutFinishesAfterRestart() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .google)
+    await settle()
+    engine.close()
+    syncPreferences.set(clearKey, "alice")
+    let commits = alice.commits
+    let signedIn = FakeAuth(signedIn: "alice")
+    _ = self.engine(auth: signedIn)
+    await settle()
+    #expect(signedIn.state.value.uid == nil)
+    #expect(reader.feeds.isEmpty)
+    #expect(syncPreferences.values.isEmpty)
+    #expect(alice.commits == commits)
+  }
+
+  @Test("signing in waits for a clearing that failed, so nothing goes into the next account")
+  func signInFinishesClearing() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .google)
+    await settle()
+    reader.failingClears = 2
+    engine.signOut()
+    await settle()
+    auth.nextUid = "bob"
+    engine.signIn(with: .google)
+    await settle()
+    #expect(engine.ui.value.signInProblem == .failed)
+    #expect(auth.state.value.uid == nil)
+    engine.signIn(with: .google)
+    await settle()
+    #expect(engine.ui.value.report.status == .synced)
     #expect(bob.subscriptions.isEmpty)
+  }
+
+  @Test("a sign-out that fails clears nothing and carries on syncing")
+  func failedSignOut() async {
+    let engine = engine()
+    reader.addFeed(address, items: ["one"])
+    engine.signIn(with: .google)
+    await settle()
+    auth.signOutFails = true
+    engine.signOut()
+    await settle()
+    #expect(reader.feeds.count == 1)
+    #expect(syncPreferences.get(clearKey) == nil)
+    reader.toggleStar(reader.entries[0].id)
+    await settle()
+    #expect(onlyEntry(alice)?.starred == true)
     #expect(engine.ui.value.report.status == .synced)
   }
 
@@ -590,7 +1155,7 @@ struct SyncEngineTests {
     reader.addFeed(address, items: ["one"])
     engine.signIn(with: .google)
     await settle()
-    engine.signOut()
+    auth.expire()
     await settle()
     engine.signIn(with: .google)
     await settle()
@@ -615,7 +1180,7 @@ struct SyncEngineTests {
     #expect(alice.bodies.isEmpty)
   }
 
-  @Test("a retention pass cut short by signing out finishes after signing in again")
+  @Test("a retention pass cut short by the sign-in ending finishes after signing in again")
   func restampResumes() async {
     let engine = engine()
     reader.addFeed(address, items: ["one"])
@@ -624,7 +1189,7 @@ struct SyncEngineTests {
     alice.failingExpiryPages = 1
     engine.setRetention(30)
     await clock.runCurrent()
-    engine.signOut()
+    auth.expire()
     await settle()
     let chosen = alice.account?.updatedAt ?? 0
     #expect(
@@ -663,9 +1228,9 @@ struct SyncEngineTests {
     alice.failingExpiryPages = 1
     engine.setRetention(30)
     await clock.runCurrent()
-    // the app closes here, which leaves more behind than signing out
+    // the app closes here, which leaves more behind than the sign-in ending
     let left = syncPreferences.get(stateKey("alice"))
-    engine.signOut()
+    auth.expire()
     await settle()
     syncPreferences.set(stateKey("alice"), left)
     // meanwhile another device finished that pass, then chose forever and finished that too
@@ -690,9 +1255,9 @@ struct SyncEngineTests {
     alice.failingExpiryPages = 1
     engine.setRetention(30)
     await clock.runCurrent()
-    // the app closes here, which leaves more behind than signing out
+    // the app closes here, which leaves more behind than the sign-in ending
     let left = syncPreferences.get(stateKey("alice"))
-    engine.signOut()
+    auth.expire()
     await settle()
     syncPreferences.set(stateKey("alice"), left)
     let id = try #require(alice.entries.keys.first)

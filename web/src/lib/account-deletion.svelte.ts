@@ -92,7 +92,7 @@ export class AccountDeletion {
     }
   }
 
-  /** Sign out, to sign in with another account. */
+  /** Sign out, to sign in with another account; the reader's data in this browser stays. */
   async useOtherAccount(): Promise<void> {
     this.stage = "idle";
     const backend = await this.connect();

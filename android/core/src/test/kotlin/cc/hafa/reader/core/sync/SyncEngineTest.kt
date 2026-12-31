@@ -11,9 +11,10 @@ import cc.hafa.reader.core.Selection
 import cc.hafa.reader.core.feedId
 import cc.hafa.reader.core.rss
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -43,6 +44,14 @@ private class FakeAccount : AccountStore {
     private val entryListeners = mutableListOf<Pair<Long, (List<EntryChange>, Boolean) -> Unit>>()
     // Whether a new entry listener first hears only the device's cache, until [answerFromServer].
     var cacheFirst = false
+
+    // Whether the account cannot be reached, so reads fail and writes wait.
+    var unreachable = false
+
+    override suspend fun followedFeeds(): Set<String> {
+        check(!unreachable) { "no answer" }
+        return subscriptions.filterValues { document -> !document.deleted }.keys.toSet()
+    }
 
     override fun listenSubscriptions(
         reconciled: () -> Boolean,
@@ -81,7 +90,11 @@ private class FakeAccount : AccountStore {
         entryListeners.toList().forEach { (_, listener) -> listener(changes, true) }
     }
 
+    // Whether reading the account's entries fails, so the first pass cannot go on.
+    var pagesFail = false
+
     override suspend fun readEntriesPage(after: PageCursor?, limit: Int): List<Pair<String, EntryDocument>> {
+        check(!pagesFail) { "page read failed" }
         val ordered = entries.map { (id, value) -> id to value.first }
             .sortedWith(compareByDescending<Pair<String, EntryDocument>> { (_, document) -> document.published }.thenByDescending { (id, _) -> id })
         val start = if (after == null) {
@@ -158,6 +171,7 @@ private class FakeAccount : AccountStore {
     val refusedEntries = mutableSetOf<String>()
 
     override suspend fun commit(writes: List<DocumentWrite>) {
+        awaitReachable()
         if (failingCommits > 0) {
             failingCommits -= 1
             error("write failed")
@@ -224,16 +238,33 @@ private class FakeAccount : AccountStore {
     var bodyLookups = 0
 
     override suspend fun bodyExists(hash: String): Boolean {
+        check(!unreachable) { "no answer" }
         bodyLookups += 1
         return hash in bodies
     }
 
+    // Whether the rules refuse new bodies.
+    var bodyRefused = false
+
+    // Whether uploading a body fails.
+    var bodyFails = false
+
     override suspend fun createBody(hash: String, text: String, expireAt: Long?) {
+        check(!bodyFails) { "upload failed" }
+        if (bodyRefused) {
+            throw RefusedWriteException(IllegalStateException("permission denied"))
+        }
         bodies[hash] = text
         bodyExpiries[hash] = expireAt
     }
 
-    override suspend fun readBody(hash: String) = bodies[hash] ?: ""
+    // How long a body takes to download.
+    var bodyReadMs = 0L
+
+    override suspend fun readBody(hash: String): String {
+        delay(bodyReadMs)
+        return bodies[hash] ?: ""
+    }
 
     // Whether emptying the account fails, as when offline.
     var deleteDataFails = false
@@ -254,7 +285,20 @@ private class FakeAccount : AccountStore {
     /** Listeners now running: subscriptions, settings and entries. */
     val listenerCount: Int get() = subscriptionListeners.size + settingsListeners.size + entryListeners.size
 
-    override suspend fun waitForPendingWrites() = Unit
+    // Whether a write from an earlier run of the app is still on its way.
+    var earlierWrite = false
+
+    override suspend fun waitForPendingWrites() {
+        while (earlierWrite) {
+            delay(10)
+        }
+    }
+
+    private suspend fun awaitReachable() {
+        while (unreachable) {
+            delay(10)
+        }
+    }
 
     override suspend fun deleteAccountData() {
         check(!deleteDataFails) { "could not empty the account" }
@@ -311,7 +355,16 @@ private class FakeAuth(signedIn: String? = null, override val interrupted: SignI
         state.value = state.value.copy(providers = state.value.providers + connectedElsewhere)
     }
 
+    // Runs as the sign-out begins.
+    var onSignOut: () -> Unit = {}
+
+    /** The sign-in ends without anyone signing out, as when it expires. */
+    fun expire() {
+        state.value = AuthState(known = true)
+    }
+
     override suspend fun signOut() {
+        onSignOut()
         state.value = AuthState(known = true)
     }
 
@@ -346,12 +399,29 @@ private class MemorySyncPreferences : SyncPreferences {
     override fun set(key: String, value: String?) {
         if (value == null) values.remove(key) else values[key] = value
     }
+
+    override fun setNow(key: String, value: String?) = set(key, value)
 }
 
 private class Backend(val accounts: Map<String, FakeAccount>) : SyncBackend {
-    override val online: StateFlow<Boolean> = MutableStateFlow(true)
+    override val online = MutableStateFlow(true)
+
+    // Times the saved copy was cleared.
+    var clears = 0
 
     override fun storeFor(uid: String): AccountStore = accounts.getValue(uid)
+
+    // Whether clearing it fails, or never ends.
+    var clearFails = false
+    var clearHangs = false
+
+    override suspend fun clearSaved() {
+        clears += 1
+        check(!clearFails) { "could not clear" }
+        if (clearHangs) {
+            awaitCancellation()
+        }
+    }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -360,8 +430,9 @@ class SyncEngineTest {
     private val fetcher = FakeFetcher()
     private val alice = FakeAccount()
     private val bob = FakeAccount()
-    private val auth = FakeAuth()
+    private var auth = FakeAuth()
     private val syncPreferences = MemorySyncPreferences()
+    private val backend = Backend(mapOf("alice" to alice, "bob" to bob))
     private val timing = SyncTiming(flushDelayMs = 100, retryMs = 1000, olderPauseMs = 10, overlapMs = 0)
 
     private var now = 1_800_000_000_000L
@@ -375,10 +446,11 @@ class SyncEngineTest {
             clock = { now },
             workDispatcher = StandardTestDispatcher(testScheduler),
             minRefreshMillis = 0,
+            dueSignOut = DueSignOut(syncPreferences),
         )
 
     private fun TestScope.engine(model: ReaderModel, signIn: AccountAuth = auth): SyncEngine =
-        SyncEngine(signIn, Backend(mapOf("alice" to alice, "bob" to bob)), model.syncHost, syncPreferences, backgroundScope, timing = timing)
+        SyncEngine(signIn, backend, model.syncHost, syncPreferences, backgroundScope, timing = timing)
             .also { engine -> model.sync = engine }
 
     private fun TestScope.settle() {
@@ -483,28 +555,6 @@ class SyncEngineTest {
         second.open(second.state.value.entries.single().id)
         settle()
         assertTrue("About one" in second.state.value.body)
-    }
-
-    @Test
-    fun `another account waits for a choice, and replacing takes only that account's data`() = runTest {
-        val model = reader()
-        val engine = engine(model)
-        model.addWithItems("https://a.example/feed", "one")
-        engine.signIn(AccountProvider.Google)
-        settle()
-        engine.signOut()
-        settle()
-        auth.nextUid = "bob"
-        engine.signIn(AccountProvider.Google)
-        settle()
-        assertEquals(SyncStatus.Waiting, engine.ui.value.report.status)
-        assertTrue(bob.subscriptions.isEmpty())
-        engine.replaceLocal()
-        settle()
-        assertTrue(model.state.value.feeds.isEmpty())
-        assertTrue(bob.subscriptions.isEmpty())
-        assertEquals(Selection.All, model.state.value.selection)
-        assertEquals(SyncStatus.Synced, engine.ui.value.report.status)
     }
 
     @Test
@@ -995,7 +1045,7 @@ class SyncEngineTest {
         model.addWithItems("https://a.example/feed", "one")
         engine.signIn(AccountProvider.Google)
         settle()
-        engine.signOut()
+        auth.expire()
         settle()
         engine.signIn(AccountProvider.Google)
         settle()
@@ -1033,8 +1083,9 @@ class SyncEngineTest {
         runCurrent()
         engine.signOut()
         settle()
-        val chosen = checkNotNull(alice.account).updatedAt
-        assertEquals(Restamp(30, chosen, ""), parseState(syncPreferences.get(stateKey("alice"))).restamp)
+        assertEquals(30, alice.account?.retentionDays)
+        assertEquals(0, alice.account?.stampedDays)
+        assertEquals(null, syncPreferences.get(stateKey("alice")))
         assertTrue(alice.entries.values.all { (document, _) -> document.expireAt == null })
         engine.signIn(AccountProvider.Google)
         settle()
@@ -1237,5 +1288,561 @@ class SyncEngineTest {
         val commits = alice.commits
         settle()
         assertEquals(commits, alice.commits)
+    }
+
+    /** A device with one uploaded article of `a.example`, signed in to alice. */
+    private suspend fun TestScope.signedIn(): Pair<ReaderModel, SyncEngine> {
+        val model = reader()
+        val engine = engine(model)
+        model.addWithItems("https://a.example/feed", "one")
+        engine.signIn(AccountProvider.Google)
+        settle()
+        return model to engine
+    }
+
+    /** The app started again on the same store, with [uid] still signed in. */
+    private suspend fun TestScope.restarted(uid: String?): Triple<ReaderModel, SyncEngine, FakeAuth> {
+        val model = reader()
+        model.load()
+        val signIn = FakeAuth(uid)
+        return Triple(model, engine(model, signIn), signIn)
+    }
+
+    private fun assertCleared(model: ReaderModel) {
+        assertTrue(model.state.value.feeds.isEmpty())
+        assertTrue(model.state.value.entries.isEmpty())
+        assertTrue(store.feeds.isEmpty())
+        assertTrue(store.entries.isEmpty())
+        assertTrue(store.bodies.isEmpty())
+        assertTrue(store.settings.isEmpty())
+        assertTrue(store.tombstones.isEmpty())
+    }
+
+    @Test
+    fun `signing out clears the device and leaves the account whole`() = runTest {
+        val (model, engine) = signedIn()
+        model.changeSettings { settings -> settings.copy(hideWords = listOf("x")) }
+        engine.signOut()
+        settle()
+        assertCleared(model)
+        assertEquals(SyncStatus.Off, engine.ui.value.report.status)
+        assertFalse(engine.ui.value.signingOut)
+        assertEquals(1, alice.subscriptions.values.count { document -> !document.deleted })
+        assertEquals(1, alice.entries.size)
+        assertEquals(1, alice.settings.size)
+        assertEquals(1, backend.clears)
+        assertEquals(null, syncPreferences.get(ACCOUNT_KEY))
+        assertEquals(null, syncPreferences.get(stateKey("alice")))
+        // no feed is left for a background check
+        assertEquals(null, model.nextAlarm())
+        engine.signIn(AccountProvider.Google)
+        settle()
+        assertFalse(engine.ui.value.asks)
+        assertEquals(1, model.state.value.entries.size)
+        assertEquals(1, alice.subscriptions.size)
+    }
+
+    @Test
+    fun `signing out offline with nothing pending clears the device`() = runTest {
+        val (model, engine) = signedIn()
+        backend.online.value = false
+        alice.unreachable = true
+        engine.signOut()
+        runCurrent()
+        assertCleared(model)
+        assertFalse(engine.ui.value.signedIn)
+    }
+
+    @Test
+    fun `unsent changes ask before signing out, and staying sends them and later ones`() = runTest {
+        val (model, engine) = signedIn()
+        backend.online.value = false
+        alice.unreachable = true
+        model.toggleStarFor(model.state.value.entries.single().id)
+        engine.signOut()
+        assertTrue(engine.ui.value.signingOut)
+        settle()
+        runCurrent()
+        assertTrue(engine.ui.value.unsent)
+        assertFalse(engine.ui.value.signingOut)
+        assertTrue(engine.ui.value.signedIn)
+        assertEquals(1, model.state.value.feeds.size)
+        model.changeSettings { settings -> settings.copy(hideWords = listOf("x")) }
+        engine.staySignedIn()
+        assertFalse(engine.ui.value.unsent)
+        alice.unreachable = false
+        backend.online.value = true
+        settle()
+        assertTrue(alice.entries.values.single().first.starred)
+        assertEquals(1, alice.settings.size)
+        assertEquals(SyncStatus.Synced, engine.ui.value.report.status)
+        assertEquals(1, model.state.value.feeds.size)
+    }
+
+    @Test
+    fun `signing out anyway clears the device and loses the changes, in the next account too`() = runTest {
+        val (model, engine) = signedIn()
+        backend.online.value = false
+        alice.unreachable = true
+        model.toggleStarFor(model.state.value.entries.single().id)
+        engine.signOut()
+        settle()
+        runCurrent()
+        engine.signOutAnyway()
+        settle()
+        assertCleared(model)
+        assertFalse(engine.ui.value.signedIn)
+        assertFalse(engine.ui.value.unsent)
+        backend.online.value = true
+        auth.nextUid = "bob"
+        engine.signIn(AccountProvider.Google)
+        settle()
+        assertEquals(0, bob.commits)
+        assertEquals(SyncStatus.Synced, engine.ui.value.report.status)
+    }
+
+    @Test
+    fun `a write from an earlier run still on its way asks`() = runTest {
+        val (model, engine) = signedIn()
+        alice.earlierWrite = true
+        engine.signOut()
+        settle()
+        runCurrent()
+        assertTrue(engine.ui.value.unsent)
+        assertEquals(1, model.state.value.feeds.size)
+    }
+
+    @Test
+    fun `an article whose text has not been uploaded asks`() = runTest {
+        val (model, engine) = signedIn()
+        val address = "https://b.example/feed"
+        // the entry lands, then the network goes before its text does
+        alice.bodyFails = true
+        model.addWithItems(address, "two")
+        settle()
+        assertEquals(2, alice.entries.size)
+        engine.signOut()
+        settle()
+        runCurrent()
+        assertTrue(engine.ui.value.unsent)
+        engine.staySignedIn()
+        alice.bodyFails = false
+        engine.signOut()
+        settle()
+        assertEquals(2, alice.bodies.size)
+        assertCleared(model)
+    }
+
+    @Test
+    fun `a first upload in progress asks`() = runTest {
+        val model = reader()
+        val engine = engine(model)
+        model.addWithItems("https://a.example/feed", "one")
+        alice.pagesFail = true
+        engine.signIn(AccountProvider.Google)
+        settle()
+        engine.signOut()
+        settle()
+        runCurrent()
+        assertTrue(engine.ui.value.unsent)
+        assertFalse(model.state.value.feeds.isEmpty())
+    }
+
+    @Test
+    fun `a sign-in that ends by itself keeps the device, also while signing out or asking`() = runTest {
+        val (model, engine) = signedIn()
+        auth.expire()
+        settle()
+        assertEquals(1, model.state.value.feeds.size)
+        assertEquals("alice", syncPreferences.get(ACCOUNT_KEY))
+        engine.signIn(AccountProvider.Google)
+        settle()
+        assertFalse(engine.ui.value.asks)
+        assertEquals(SyncStatus.Synced, engine.ui.value.report.status)
+        alice.unreachable = true
+        model.toggleStarFor(model.state.value.entries.single().id)
+        engine.signOut()
+        runCurrent()
+        auth.expire()
+        settle()
+        assertFalse(engine.ui.value.unsent)
+        assertEquals(1, model.state.value.feeds.size)
+        assertEquals(1, store.feeds.size)
+        assertEquals(0, backend.clears)
+    }
+
+    @Test
+    fun `a sign-out the app closed in is finished at the next start, before anything loads`() = runTest {
+        val (_, engine) = signedIn()
+        var left = emptyMap<String, String>()
+        auth.onSignOut = { left = syncPreferences.values.toMap() }
+        val feeds = store.feeds.toMap()
+        val entries = store.entries.toMap()
+        engine.signOut()
+        settle()
+        for (uid in listOf("alice", null)) {
+            // as it was when the app closed, before or after the sign-in was gone
+            syncPreferences.values.clear()
+            syncPreferences.values.putAll(left)
+            store.feeds.putAll(feeds)
+            store.entries.putAll(entries)
+            backend.clears = 0
+            val commits = alice.commits
+            val (model, second, signIn) = restarted(uid)
+            assertCleared(model)
+            settle()
+            assertCleared(model)
+            assertEquals(null, signIn.state.value.uid)
+            assertFalse(second.ui.value.signedIn)
+            assertEquals(1, backend.clears)
+            assertEquals(commits, alice.commits)
+            assertEquals(null, syncPreferences.get(ACCOUNT_KEY))
+            assertEquals(null, DueSignOut(syncPreferences).account)
+            // a feed added since is kept at the start after
+            model.addWithItems("https://b.example/feed", "two")
+            model.awaitWrites()
+            assertEquals(1, restarted(null).first.state.value.feeds.size)
+            // that start is over before the next round
+            settle()
+            store.clear()
+        }
+    }
+
+    @Test
+    fun `text downloaded for an article as the device is cleared is not stored`() = runTest {
+        val (first, firstEngine) = signedIn()
+        firstEngine.signOut()
+        settle()
+        firstEngine.signIn(AccountProvider.Google)
+        settle()
+        alice.bodyReadMs = 1_000
+        first.open(first.state.value.entries.single().id)
+        runCurrent()
+        firstEngine.signOut()
+        settle()
+        assertCleared(first)
+    }
+
+    @Test
+    fun `a check under way as the device is cleared stores nothing`() = runTest {
+        val (model, engine) = signedIn()
+        fetcher.answers["https://a.example/feed"] = FetchOutcome(status = 200, text = rss("a", "one", "two"))
+        engine.signOut()
+        val refresh = backgroundScope.launch { model.refresh() }
+        settle()
+        refresh.join()
+        model.awaitChecks()
+        model.awaitWrites()
+        assertCleared(model)
+    }
+
+    /** A device with `a.example` and `b.example`, signing in to bob, who follows only `a.example`. */
+    private suspend fun TestScope.asked(): Pair<ReaderModel, SyncEngine> {
+        val model = reader()
+        val engine = engine(model)
+        model.addWithItems("https://a.example/feed", "one")
+        bob.subscriptions[feedId("https://a.example/feed")] = subscriptionDocument(model.state.value.feeds.single())
+        bob.subscriptions["other"] = subscriptionDocument(model.state.value.feeds.single().copy(id = "other", url = "https://c.example/feed"))
+        model.addWithItems("https://b.example/feed", "two")
+        auth.nextUid = "bob"
+        engine.signIn(AccountProvider.Google)
+        settle()
+        return model to engine
+    }
+
+    @Test
+    fun `feeds the account lacks are asked about, and nothing is uploaded or removed before the answer`() = runTest {
+        val (model, engine) = asked()
+        assertEquals(SyncStatus.Waiting, engine.ui.value.report.status)
+        assertEquals(1, engine.ui.value.missingFeeds)
+        model.toggleStarFor(model.state.value.entries.first().id)
+        model.addWithItems("https://d.example/feed", "three")
+        settle()
+        assertEquals(2, engine.ui.value.missingFeeds)
+        assertEquals(0, bob.commits)
+        assertEquals(3, model.state.value.feeds.size)
+        assertEquals(null, syncPreferences.get(ACCOUNT_KEY))
+        // signing out here is canceling, which the sign-out press does not do
+        engine.signOut()
+        settle()
+        assertEquals(3, model.state.value.feeds.size)
+        // the app starts again and asks again
+        model.awaitWrites()
+        val (_, second, _) = restarted("bob")
+        settle()
+        assertEquals(2, second.ui.value.missingFeeds)
+        assertEquals(0, bob.commits)
+    }
+
+    @Test
+    fun `adding this device's feeds merges them with the account`() = runTest {
+        val (model, engine) = asked()
+        engine.addLocal()
+        settle()
+        assertEquals(3, model.state.value.feeds.size)
+        assertEquals(3, bob.subscriptions.size)
+        assertEquals(2, bob.entries.size)
+        assertEquals(SyncStatus.Synced, engine.ui.value.report.status)
+        assertFalse(engine.ui.value.asks)
+        assertEquals("bob", syncPreferences.get(ACCOUNT_KEY))
+    }
+
+    @Test
+    fun `removing this device's feeds takes only the account's`() = runTest {
+        val (model, engine) = asked()
+        engine.replaceLocal()
+        settle()
+        assertEquals(setOf("https://a.example/feed", "https://c.example/feed"), model.state.value.feeds.map { feed -> feed.url }.toSet())
+        assertEquals(2, bob.subscriptions.size)
+        assertTrue(bob.entries.isEmpty())
+        assertEquals(SyncStatus.Synced, engine.ui.value.report.status)
+    }
+
+    @Test
+    fun `canceling the sign-in keeps the device and the account as they were`() = runTest {
+        val (model, engine) = asked()
+        engine.cancelSignIn()
+        settle()
+        assertFalse(engine.ui.value.signedIn)
+        assertFalse(engine.ui.value.undecided)
+        assertEquals(2, model.state.value.feeds.size)
+        assertEquals(2, store.feeds.size)
+        assertEquals(0, bob.commits)
+        assertEquals(0, backend.clears)
+    }
+
+    @Test
+    fun `an account that has every feed of the device, or none at all, is merged without asking`() = runTest {
+        val (model, engine) = signedIn()
+        auth.expire()
+        settle()
+        bob.subscriptions.putAll(alice.subscriptions)
+        auth.nextUid = "bob"
+        engine.signIn(AccountProvider.Google)
+        settle()
+        assertFalse(engine.ui.value.asks)
+        assertEquals(1, bob.entries.size)
+        auth.expire()
+        settle()
+        // back to alice, emptied: this device's progress with her says nothing anymore
+        alice.subscriptions.clear()
+        alice.entries.clear()
+        auth.nextUid = "alice"
+        engine.signIn(AccountProvider.Google)
+        settle()
+        assertFalse(engine.ui.value.asks)
+        assertEquals(1, alice.subscriptions.size)
+        assertEquals(1, alice.entries.size)
+        assertEquals(1, model.state.value.feeds.size)
+    }
+
+    @Test
+    fun `an account that cannot be read waits, can be canceled, and is asked about once it can`() = runTest {
+        bob.unreachable = true
+        backend.online.value = false
+        val (model, engine) = asked()
+        assertEquals(SyncStatus.Offline, engine.ui.value.report.status)
+        assertTrue(engine.ui.value.undecided)
+        assertFalse(engine.ui.value.asks)
+        engine.cancelSignIn()
+        settle()
+        assertFalse(engine.ui.value.signedIn)
+        assertEquals(2, model.state.value.feeds.size)
+        engine.signIn(AccountProvider.Google)
+        settle()
+        engine.addLocal()
+        engine.replaceLocal()
+        settle()
+        assertTrue(engine.ui.value.undecided)
+        assertEquals(2, model.state.value.feeds.size)
+        bob.unreachable = false
+        backend.online.value = true
+        settle()
+        assertEquals(1, engine.ui.value.missingFeeds)
+        assertEquals(0, bob.commits)
+    }
+
+    @Test
+    fun `a device that cannot be cleared is cleared at the next start`() = runTest {
+        val (_, engine) = signedIn()
+        store.failingClears = 1
+        engine.signOut()
+        settle()
+        assertFalse(engine.ui.value.signedIn)
+        assertFalse(store.feeds.isEmpty())
+        assertCleared(restarted(null).first)
+    }
+
+    @Test
+    fun `texts still to upload are remembered across a restart, and signing out asks`() = runTest {
+        val (model, _) = signedIn()
+        alice.bodyFails = true
+        model.addWithItems("https://b.example/feed", "two")
+        settle()
+        model.awaitWrites()
+        assertEquals(1, alice.bodies.size)
+        val (second, engine, _) = restarted("alice")
+        settle()
+        engine.signOut()
+        settle()
+        runCurrent()
+        assertTrue(engine.ui.value.unsent)
+        assertEquals(2, second.state.value.feeds.size)
+        engine.staySignedIn()
+        alice.bodyFails = false
+        engine.signOut()
+        settle()
+        assertEquals(2, alice.bodies.size)
+        assertCleared(second)
+    }
+
+    @Test
+    fun `a text the account refuses does not hold up signing out`() = runTest {
+        val (model, engine) = signedIn()
+        alice.bodyRefused = true
+        model.addWithItems("https://b.example/feed", "two")
+        settle()
+        engine.signOut()
+        settle()
+        assertFalse(engine.ui.value.unsent)
+        assertCleared(model)
+    }
+
+    @Test
+    fun `removals made under one account do not reach the next`() = runTest {
+        for (deleted in listOf(false, true)) {
+            for (feedsLeft in listOf(false, true)) {
+                // a new sign-in service, so the engines of the rounds before hear nothing
+                auth = FakeAuth()
+                store.clear()
+                syncPreferences.values.clear()
+                alice.deleteAccountData()
+                val (model, engine) = signedIn()
+                val address = "https://b.example/feed"
+                model.addWithItems(address, "two")
+                val removed = model.state.value.feeds.first { feed -> feed.url == address }
+                now += 1_000
+                model.removeFeed(removed.id)
+                bob.subscriptions.clear()
+                bob.subscriptions[removed.id] = subscriptionDocument(removed)
+                if (feedsLeft) {
+                    val kept = model.state.value.feeds.single()
+                    bob.subscriptions[kept.id] = subscriptionDocument(kept)
+                } else {
+                    model.removeFeed(model.state.value.feeds.single().id)
+                }
+                settle()
+                if (deleted) {
+                    engine.deleteAccount()
+                } else {
+                    auth.expire()
+                }
+                settle()
+                auth.nextUid = "bob"
+                engine.signIn(AccountProvider.Google)
+                settle()
+                assertFalse(engine.ui.value.asks)
+                assertFalse(bob.subscriptions.getValue(removed.id).deleted)
+                assertTrue(model.state.value.feeds.any { feed -> feed.id == removed.id })
+                assertTrue(model.state.value.tombstones.isEmpty())
+                auth.expire()
+                settle()
+            }
+        }
+    }
+
+    @Test
+    fun `an older removal in the account does not take away a feed added to it`() = runTest {
+        val model = reader()
+        val engine = engine(model)
+        model.addWithItems("https://a.example/feed", "one")
+        val id = feedId("https://a.example/feed")
+        now += 2_000
+        bob.subscriptions[id] = subscriptionTombstone(now - 1_000)
+        bob.subscriptions["other"] = subscriptionDocument(model.state.value.feeds.single().copy(id = "other", url = "https://c.example/feed"))
+        auth.nextUid = "bob"
+        engine.signIn(AccountProvider.Google)
+        settle()
+        assertEquals(1, engine.ui.value.missingFeeds)
+        engine.addLocal()
+        settle()
+        assertEquals(2, model.state.value.feeds.size)
+        assertFalse(bob.subscriptions.getValue(id).deleted)
+    }
+
+    @Test
+    fun `an account with only old removals takes this device's feeds without asking or deleting them`() = runTest {
+        val model = reader()
+        val engine = engine(model)
+        model.addWithItems("https://a.example/feed", "one")
+        val id = feedId("https://a.example/feed")
+        now += 2_000
+        bob.subscriptions[id] = subscriptionTombstone(now - 1_000)
+        auth.nextUid = "bob"
+        engine.signIn(AccountProvider.Google)
+        settle()
+        assertFalse(engine.ui.value.asks)
+        assertEquals(SyncStatus.Synced, engine.ui.value.report.status)
+        assertEquals(listOf(id), model.state.value.feeds.map { feed -> feed.id })
+        assertFalse(bob.subscriptions.getValue(id).deleted)
+        assertEquals(1, bob.entries.size)
+    }
+
+    @Test
+    fun `a saved copy that could not be cleared is tried at each start until it is`() = runTest {
+        val (_, engine) = signedIn()
+        backend.clearFails = true
+        engine.signOut()
+        settle()
+        assertEquals(1, backend.clears)
+        assertFalse(engine.ui.value.signedIn)
+        backend.clearFails = false
+        backend.clearHangs = true
+        val (_, second, _) = restarted(null)
+        runCurrent()
+        // the start does not wait for it
+        assertEquals(SyncStatus.Off, second.ui.value.report.status)
+        assertEquals(2, backend.clears)
+        settle()
+        runCurrent()
+        backend.clearHangs = false
+        restarted(null)
+        settle()
+        assertEquals(3, backend.clears)
+        restarted(null)
+        settle()
+        assertEquals(3, backend.clears)
+    }
+
+    @Test
+    fun `a sign-in goes on when the saved copy cannot be cleared, which is then kept`() = runTest {
+        val (_, engine) = signedIn()
+        backend.clearHangs = true
+        engine.signOut()
+        runCurrent()
+        engine.signIn(AccountProvider.Google)
+        settle()
+        settle()
+        assertEquals(SyncStatus.Synced, engine.ui.value.report.status)
+        assertEquals(1, alice.subscriptions.size)
+        restarted("alice")
+        settle()
+        restarted(null)
+        settle()
+        assertEquals(1, backend.clears)
+    }
+
+    @Test
+    fun `changes made after the sign-in ended while the app was closed reach the account later`() = runTest {
+        val (first, _) = signedIn()
+        first.awaitWrites()
+        val (model, engine, signIn) = restarted(null)
+        settle()
+        now += 1_000
+        model.toggleStarFor(model.state.value.entries.single().id)
+        signIn.nextUid = "alice"
+        engine.signIn(AccountProvider.Google)
+        settle()
+        assertTrue(alice.entries.values.single().first.starred)
     }
 }

@@ -21,6 +21,8 @@ export interface SyncState {
   page: PageCursor | undefined;
   /** Ids of entries found here that still have to be uploaded. */
   pending: string[];
+  /** Ids of entries whose body still has to be uploaded, unless the account has it. */
+  bodies: string[];
   /** The account's retention as last known here. */
   account: AccountDocument;
   /** An unfinished pass applying a retention this device chose; undefined when none. */
@@ -34,25 +36,33 @@ export function freshState(): SyncState {
     merged: false,
     page: undefined,
     pending: [],
+    bodies: [],
     account: { retentionDays: 0, updatedAt: 0, stampedDays: 0 },
     restamp: undefined,
   };
 }
 
 /**
- * What stays saved when sync stops for an account, as at sign-out: nothing,
- * except an unfinished retention pass, which must still finish or entries
- * keep an expiry the account no longer wants.
+ * What stays saved when an account's sign-in ends by itself, with the data
+ * still on the device: an unfinished retention pass, which must still finish
+ * or entries keep an expiry the account no longer wants, and the bodies still
+ * to upload, which the next first pass would not find missing.
  */
 export function stateAfterStop(state: SyncState): SyncState | undefined {
-  return state.restamp === undefined
+  return state.restamp === undefined && state.bodies.length === 0
     ? undefined
-    : { ...freshState(), account: state.account, restamp: state.restamp };
+    : {
+        ...freshState(),
+        account: state.account,
+        restamp: state.restamp,
+        bodies: state.bodies,
+      };
 }
 
 /**
- * The entries still to upload to save: those saved now, which another tab may
- * have changed, with what this tab added and removed since it last saved.
+ * The entries still to upload to save, whole or their bodies: those saved now,
+ * which another tab may have changed, with what this tab added and removed
+ * since it last saved.
  */
 export function pendingToSave(
   saved: readonly string[],
@@ -159,6 +169,22 @@ function readRetention(value: object, state: SyncState): void {
   }
 }
 
+function readIds(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
+}
+
+/** Read the saved lists of what is still to upload into `state`. */
+function readUploads(value: object, state: SyncState): void {
+  if ("pending" in value) {
+    state.pending = readIds(value.pending);
+  }
+  if ("bodies" in value) {
+    state.bodies = readIds(value.bodies);
+  }
+}
+
 /** Read saved state; anything unreadable starts over. */
 export function parseState(raw: string | null): SyncState {
   const state = freshState();
@@ -175,11 +201,7 @@ export function parseState(raw: string | null): SyncState {
         state.page = readPage(value.page);
       }
       readRetention(value, state);
-      if ("pending" in value && Array.isArray(value.pending)) {
-        state.pending = value.pending.filter(
-          (item): item is string => typeof item === "string",
-        );
-      }
+      readUploads(value, state);
     }
   } catch {
     return freshState();
@@ -196,14 +218,28 @@ export function listenFrom(cursor: number, overlap: number): number {
 export const ACCOUNT_KEY = "h-reader:sync-account";
 
 /**
- * Whether signing in must wait for the person to choose: a different
- * account than the one this device last synced with, while the device still
- * holds data. One account's data is never uploaded into another.
+ * Whether the account's feeds must be read before syncing with it, to ask
+ * about any the device has and it lacks: the device has feeds and did not
+ * sync with this account last.
  */
-export function needsChoice(
+export function mustCompare(
   lastUid: string,
   uid: string,
-  hasData: boolean,
+  hasFeeds: boolean,
 ): boolean {
-  return lastUid !== "" && lastUid !== uid && hasData;
+  return lastUid !== uid && hasFeeds;
+}
+
+/**
+ * The feeds the person is asked about: those on the device that the account
+ * lacks. None when the account follows no feeds, which takes the device's
+ * without asking.
+ */
+export function missingFeeds(
+  local: readonly { id: string }[],
+  inAccount: ReadonlySet<string>,
+): string[] {
+  return inAccount.size === 0
+    ? []
+    : local.map(({ id }) => id).filter((id) => !inAccount.has(id));
 }

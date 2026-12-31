@@ -82,6 +82,77 @@ struct ReaderModelTests {
     model.state.entries.first { entry in entry.id == id }
   }
 
+  @Test("a check running when everything is cleared saves nothing, even once its feed is back")
+  func clearedCheckSavesNothing() async throws {
+    let model = model()
+    let address = "https://a.example/feed"
+    try await add(model, address, "one")
+    let feed = try #require(model.state.feeds.first)
+    let gate = Completion()
+    fetcher.gates[address] = gate
+    fetcher.answers[address] = FetchOutcome(status: 200, text: rss(address, "one", "two"))
+    let requests = fetcher.requests.count
+    let refresh = Task { try await model.refresh() }
+    await runUntil { fetcher.requests.count > requests }
+    try await model.syncHost.clear()
+    #expect(store.feeds.isEmpty)
+    // another sign-in follows the same feed
+    try await model.syncHost.apply(RemoteChange(feeds: [feed]))
+    gate.complete()
+    try await refresh.value
+    await model.awaitChecks()
+    await runCurrent()
+    await model.awaitWrites()
+    #expect(model.state.entries.isEmpty)
+    #expect(store.entries.isEmpty)
+    #expect(store.bodies.isEmpty)
+    #expect(try await model.nextRefresh() != nil)
+  }
+
+  @Test("a feed being looked up and a body being downloaded when everything is cleared are dropped")
+  func clearedLookupsDropped() async throws {
+    let model = model()
+    let sink = DownloadingSink()
+    model.sync = sink
+    try await add(model, "https://a.example/feed", "one")
+    let feed = try #require(model.state.feeds.first)
+    let shared = changed(article("shared", feed.id, time.now)) { entry in entry.bodyHash = "hash" }
+    try await model.syncHost.apply(RemoteChange(entries: [shared]))
+    model.open("shared")
+    await runCurrent()
+    #expect(sink.asked.contains("hash"))
+    let address = "https://b.example/feed"
+    let gate = Completion()
+    fetcher.gates[address] = gate
+    let adding = Task { try await self.add(model, address, "two") }
+    await runCurrent()
+    try await model.syncHost.clear()
+    sink.answer()
+    gate.complete()
+    await #expect(throws: CancellationError.self) { try await adding.value }
+    await runCurrent()
+    await model.awaitWrites()
+    #expect(model.state.feeds.isEmpty)
+    #expect(store.feeds.isEmpty)
+    #expect(store.bodies.isEmpty)
+  }
+
+  @Test("a clearing still due is done before anything stored is read")
+  func clearsFirst() async throws {
+    let first = model()
+    try await add(first, "https://a.example/feed", "one")
+    await first.awaitWrites()
+    #expect(!store.feeds.isEmpty)
+    let requests = fetcher.requests.count
+    let model = ReaderModel(
+      store: store, preferences: preferences, fetcher: fetcher, waits: waits, clearFirst: true)
+    try await model.refreshDue()
+    #expect(model.state.loaded)
+    #expect(model.state.feeds.isEmpty)
+    #expect(store.entries.isEmpty)
+    #expect(fetcher.requests.count == requests)
+  }
+
   @Test("articles arriving in the background wait until the list is next settled")
   func arrivalsWait() async throws {
     let model = model()

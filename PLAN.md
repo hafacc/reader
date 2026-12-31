@@ -19,8 +19,10 @@ fetches feeds itself and syncs through Firebase.
 - **Standalone first:** every client (web with the extension, Android, iOS)
   works completely with no account: feeds, history, read state and search all
   live in its local database. Signing in only turns on upload and
-  sync; signed-out data stays on the device. Signing in uploads what is already
-  on the device and merges it with what the account has.
+  sync; what is added while signed out stays on the device. Signing in uploads what is already
+  on the device and merges it with what the account has, asking first about
+  feeds the account lacks; signing out clears the device (see "Signing in and
+  out").
 - **Sync:** Firebase Auth (sign-in with Google or Apple) plus Firestore. No Cloud Functions.
   The web app loads Firebase only once someone signs in (`web/src/lib/sync/`);
   for Google, Android signs in through Credential Manager (`android/core/.../sync/`), the
@@ -164,8 +166,8 @@ from a device.
   pages of 500 by id, and sets or clears each one's `expireAt` (starred ones
   cleared), writing only the entries that change and only that field, so other
   devices download nothing again. It shows as syncing, and a reload carries on
-  from the last page done; signing out keeps the unfinished pass, which goes on
-  at the next sign-in. A pass belongs to one choice (`retentionDays` and
+  from the last page done; after signing out, whichever device next sees it
+  unfinished does it over. A pass belongs to one choice (`retentionDays` and
   `updatedAt`): it runs only once the server has said that is the account's, so
   not at start-up before the settings arrive, and each page is written in a
   transaction that writes nothing when the account's choice is another by then
@@ -219,9 +221,7 @@ from a device.
   failure shown while signed out), so its data is not uploaded into the emptied account. What is on the device stays. Bodies are shared and
   left alone; they are public article text. Expiring bodies (finite retention)
   clear themselves.
-- **Signing out** first sends queued changes and waits up to 5 seconds, when
-  online, for writes on their way to reach the account, since they land only
-  while signed in.
+- **Signing in and out:** see the section of that name under the sync algorithm.
 - **Refused writes:** a batch the rules or the data refuse (permission denied,
   invalid argument, failed precondition) is tried again one document at a
   time; refused documents are dropped and logged, so the valid changes land
@@ -412,6 +412,60 @@ before the app last found no network does not count. Whether there is something
 left to say is one flag on the device, not synced; the web has no such setting
 and says nothing. Web with the extension closed gets nothing until a device opens.
 
+### Signing in and out (every client)
+
+**Signing out clears the device.** The account keeps everything, so the next
+person at the device finds nothing. Pressing Sign out:
+
+1. sends the queued changes and waits up to 5 seconds for everything here to
+   reach the account: changes, entries still to upload, their texts, and the
+   whole first upload when it is still going. Writes waiting for a network count
+   as not there yet; with nothing waiting, signing out works offline too.
+2. If something is not there in time, nothing changes and the app asks: "Stay
+   signed in" (sync never stopped, so nothing is lost) or "Sign out anyway",
+   which loses those changes. They are never dropped without asking, and never
+   sent to the next account.
+3. Then it signs out, clears the feeds, articles, view settings and removals
+   on the device, and forgets the account and how far sync had got. Last it clears
+   Firestore's own copy of the account, with any writes it still held.
+
+How far a sign-out has got is saved before it starts, so one cut short (a crash,
+a closed app) is finished at the next start, before anything is shown or synced.
+Only that press clears. A sign-in that ends by itself (expired, revoked, the
+account deleted elsewhere), a failed start, canceling a sign-in and deleting the
+account all leave the device's data.
+
+**Signing in on a device with feeds.** The device remembers the account it last
+synced with, until a sign-out clears it.
+
+- The same account carries on, with no question.
+- For any other, the account's feeds are read first, before anything is sent or
+  removed. When the account has no feeds, or has all of the device's, the two are
+  merged. When some are missing, the app says how many and waits: "Add them to
+  my account" merges, "Remove them" clears the device and then syncs the account,
+  and "Cancel sign-in" signs out and leaves the device as it was.
+- While the account's feeds cannot be read, as offline, it waits and tries again;
+  Cancel sign-in works meanwhile. An app started again before the answer asks
+  again.
+
+This replaces the choice a device used to give when a different account signed
+in, between replacing its data and canceling: signing out now leaves nothing of
+the last account, so what matters is only whether the account lacks feeds the
+device has.
+
+Whenever a device's feeds are merged into an account other than the remembered
+one, asked about or not, those the account lacks count as changed at that moment,
+so its older removals do not take them away again. Removals made while another
+account was synced are forgotten rather than sent to this one, also when that
+account has since been deleted. The texts still to upload are saved with sync's
+progress, so closing the app does not lose track of them.
+
+On the web, the other open tabs are asked to send their changes before a
+sign-out, then told to reopen just before anything is cleared or replaced: each
+closes its database and stops syncing at once, and one that is opening waits (a
+Web Lock) until the clearing is done. The extension is told to forget the feeds,
+with their schedules and waiting articles.
+
 ## Reading features
 
 - **Per-view settings:** every feed, group, All items and Starred keeps one set of
@@ -599,7 +653,7 @@ and says nothing. Web with the extension closed gets nothing until a device open
   read (and, on the web, the extension is found and what it fetched while the
   app was closed is taken in), and until the feeds past their due time have
   been checked or 1 s has passed, whether or not the list would open empty; while the account's data arrives, with or
-  without the extension, at opening when signed in and after signing in or replacing this device's data, until
+  without the extension, at opening when signed in and after signing in or answering what becomes of this device's feeds, until
   its feeds and settings have come from the server, the entry listener's first
   changes from the server (not the device's own saved copy, whose read marks may
   be out of date) are stored and the first pass has the last 90 days (sync offline,

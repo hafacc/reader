@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { IDBFactory } from "fake-indexeddb";
 import type { ParsedFeed } from "$shared/feed.ts";
 import type {
@@ -9,6 +9,7 @@ import type {
 } from "$shared/protocol.ts";
 import { Database } from "./db.ts";
 import { Reader } from "./reader.svelte.ts";
+import { clearingStep, setClearingStep } from "./sync/clearing.ts";
 import { sampleEntry, sampleFeed } from "./sync/fixtures.ts";
 import type { LocalChange } from "./sync/host.ts";
 import type { Entry, Feed } from "./types.ts";
@@ -16,6 +17,8 @@ import type { Entry, Feed } from "./types.ts";
 /** An extension both tabs talk to, which hands over each pull until it is acknowledged. */
 class SharedExtension {
   tracked: TrackedFeed[] = [];
+  /** Whether it was last told to forget every feed not tracked. */
+  forgot = false;
   waiting: PulledFeed[] = [];
   /** Drains answered and not yet acknowledged; two at once would each take the same articles. */
   open = 0;
@@ -31,6 +34,7 @@ class SharedExtension {
       response = { type: "pong", version: "1.0.0" };
     } else if (request.type === "track") {
       this.tracked = request.feeds;
+      this.forgot ||= request.forget === true;
       response = { type: "tracked" };
     } else if (request.type === "drain") {
       this.open += 1;
@@ -253,5 +257,85 @@ describe("two open tabs", () => {
     for (const reader of [first, second]) {
       expect(reader.entries).toHaveLength(2);
     }
+  });
+});
+
+describe("clearing the device", () => {
+  test("a tab told to open again stores nothing more", async () => {
+    const reload = spyOn(location, "reload").mockImplementation(
+      () => undefined,
+    );
+    const first = await openTab();
+    const second = await openTab();
+    first["tabs"]?.tell({ kind: "reopen" });
+    await heard();
+    expect(reload).toHaveBeenCalled();
+    reload.mockRestore();
+    await first["clearLocal"]();
+    await expect(follow(second, "late")).rejects.toThrow();
+    expect(await stored()).toEqual({ feeds: [], entries: [] });
+  });
+
+  test("a sign-out cut short is finished before anything shows, and the extension forgets the feeds", async () => {
+    localStorage.setItem("h-reader:sync-account", "alice");
+    localStorage.setItem("h-reader:signed-in", "1");
+    localStorage.setItem("h-reader:sync:alice", "{}");
+    setClearingStep("device");
+    const shown: number[] = [];
+    const reader = new Reader();
+    reader.sync.resume = (): void => {
+      shown.push(reader.feeds.length, reader.entries.length);
+    };
+    reader.extension.send = (request): Promise<ExtensionResponse> =>
+      extension.send(request);
+    readers.push(reader);
+    await reader.init();
+    expect(shown).toEqual([0, 0]);
+    expect(await stored()).toEqual({ feeds: [], entries: [] });
+    expect(extension.tracked).toEqual([]);
+    expect(extension.forgot).toBe(true);
+    // the sign-in itself is Firebase's to end
+    expect(clearingStep()).toBe("account");
+    expect(localStorage.getItem("h-reader:sync-account")).toBeNull();
+    expect(localStorage.getItem("h-reader:signed-in")).toBeNull();
+    expect(localStorage.getItem("h-reader:sync:alice")).toBeNull();
+  });
+
+  test("a tab opening while another clears waits for it", async () => {
+    let finish: () => void = () => undefined;
+    const clearing = navigator.locks.request(
+      "h-reader:clearing",
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const opening = openTab();
+    await heard();
+    const db = await Database.open();
+    await db.clear();
+    db.close();
+    finish();
+    await clearing;
+    expect((await opening).feeds).toEqual([]);
+  });
+
+  test("feeds the person adds to the account count as changed now, and another account's removals are forgotten", async () => {
+    const reader = await openTab();
+    const host = reader.sync["host"];
+    await reader["remember"](new Map([["feed:gone", 5]]));
+    const other = await openTab();
+    expect(other["tombstones"].size).toBe(1);
+    const before = Date.now();
+    await host.renewFeeds(["old"]);
+    await host.forgetRemovals();
+    const [feed] = (await stored()).feeds;
+    expect(feed?.updatedAt).toBeGreaterThanOrEqual(before);
+    const db = await Database.open();
+    expect((await db.loadTombstones()).size).toBe(0);
+    db.close();
+    await heard();
+    expect(other["tombstones"].size).toBe(0);
+    expect(other.feeds[0]?.updatedAt).toBeGreaterThanOrEqual(before);
   });
 });

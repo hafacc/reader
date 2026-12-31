@@ -174,8 +174,19 @@ enum Copy {
   static let firstRunSignInLine = "Already use Reader?"
   /// First run: what the sign-in buttons are for.
   static let firstRunSignIn = "Sign in to sync your feeds"
-  /// Signs out; data stays on the device.
+  /// Signs out and clears the device.
   static let syncSignOut = "Sign out"
+  /// Below that button: what signing out does.
+  static let syncSignOutNote =
+    "Clears your feeds and articles from this device. They stay in your account."
+  /// Asked when signing out while changes could not be sent.
+  static let syncUnsent = "Some changes on this device have not reached your account."
+  /// Below that: what signing out would do.
+  static let syncUnsentLoses = "Signing out now loses them."
+  /// Keeps the account signed in, and the changes on their way.
+  static let syncStay = "Stay signed in"
+  /// Signs out all the same, losing those changes.
+  static let syncSignOutAnyway = "Sign out anyway"
   /// Before the signed-in account's email address.
   static let syncSignedInAs = "Signed in as"
   /// In place of the line above when Apple gave neither an email address nor a name.
@@ -188,10 +199,8 @@ enum Copy {
   static let syncApple = "Apple"
   /// Beside a sign-in that opens the account.
   static let syncConnected = "Connected"
-  /// Above the button that connects Google to an account that signs in with Apple.
-  static let syncConnectGoogle = "Connect Google too, and either one opens this account."
-  /// Above the button that connects Apple to an account that signs in with Google.
-  static let syncConnectApple = "Connect Apple too, and either one opens this account."
+  /// Below that list.
+  static let syncSignInsNote = "Either one opens this account."
   /// Connecting a sign-in did not work.
   static let syncConnectFailed = "Could not connect it. Try again."
   /// The Google account to connect already opens another Reader account.
@@ -240,15 +249,20 @@ enum Copy {
     "That email address already has a Reader account. Sign in with Apple, then connect Google on this screen."
   /// This build has no sign-in settings, so sign-in is not offered.
   static let syncUnavailable = "Sign-in is not set up in this build of Reader."
-  /// Status while a different account than last time waits for a choice.
+  /// Status while signing in waits for what to do with this device's feeds.
   static let syncWaiting = "Waiting for you"
-  /// A different account signed in on a device holding another account's data.
-  static let syncSwitchBody =
-    "This device holds another account's feeds and reading. Replace them with this account's, or cancel the sign-in."
-  /// Wipes this device's data and syncs the new account.
-  static let syncSwitchReplace = "Replace this device's data"
-  /// Signs the new account out and keeps this device as it is.
-  static let syncSwitchCancel = "Cancel sign-in"
+  /// Asked when signing in on a device with feeds the account lacks.
+  static func syncMissingFeeds(_ count: Int) -> String {
+    count == 1
+      ? "This device has 1 feed that is not in your account."
+      : "This device has \(count) feeds that are not in your account."
+  }
+  /// Merges this device's feeds and reading into the account.
+  static let syncAddLocal = "Add them to my account"
+  /// Replaces this device's feeds and reading with the account's.
+  static let syncRemoveLocal = "Remove them"
+  /// Signs the account out again and keeps this device as it is.
+  static let syncCancelSignIn = "Cancel sign-in"
   /// Starts deleting the signed-in account.
   static let syncDeleteAccount = "Delete account"
   /// The same button once pressed, asking for a second press.

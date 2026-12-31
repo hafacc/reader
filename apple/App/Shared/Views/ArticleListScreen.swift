@@ -275,6 +275,12 @@ private struct EmptyList: View {
   /// Whether no feed is followed yet.
   let firstRun: Bool
 
+  private var signInButtons: some View {
+    ForEach(AccountProvider.allCases, id: \.self) { provider in
+      ProviderButton(provider: provider) { app.signIn(with: provider) }
+    }
+  }
+
   var body: some View {
     let sync = app.syncUi
     let report = sync.report
@@ -318,11 +324,11 @@ private struct EmptyList: View {
               .font(.subheadline)
               .multilineTextAlignment(.center)
               .foregroundStyle(.secondary)
-            ForEach(AccountProvider.allCases, id: \.self) { provider in
-              ProviderButton(provider: provider) { app.signIn(with: provider) }
+            ViewThatFits(in: .horizontal) {
+              HStack(spacing: 8) { signInButtons }
+              VStack(spacing: 12) { signInButtons }
             }
           }
-          .frame(maxWidth: 320)
           .padding(.top, 24)
           .onChange(of: sync.signInProblem) { _, problem in
             // there is no room here for why sign-in failed; the account screen says it

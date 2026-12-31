@@ -21,6 +21,8 @@ data class SyncState(
     val page: PageCursor? = null,
     /** Ids of entries found here that still have to be uploaded. */
     val pending: List<String> = emptyList(),
+    /** Ids of entries whose text is not yet known to be in the account. */
+    val bodies: List<String> = emptyList(),
     /** The account's retention as last known here. */
     val account: AccountDocument = AccountDocument(0, 0),
     /** An unfinished pass applying a retention; null when none. */
@@ -28,13 +30,20 @@ data class SyncState(
 )
 
 /**
- * What stays saved when sync stops for an account, as at sign-out: nothing,
- * except an unfinished retention pass, which must still finish or entries
- * keep an expiry the account no longer wants.
+ * What stays saved when sync stops for an account while this device keeps its
+ * data, as when the sign-in ends by itself: nothing, except what the next
+ * first pass would not find by itself. That is an unfinished retention pass,
+ * without which entries keep an expiry the account no longer wants, and the
+ * texts still to upload of entries the account already has.
  */
-fun stateAfterStop(state: SyncState): SyncState? = state.restamp?.let { pass -> SyncState(account = state.account, restamp = pass) }
+fun stateAfterStop(state: SyncState): SyncState? =
+    if (state.restamp == null && state.bodies.isEmpty()) {
+        null
+    } else {
+        SyncState(account = if (state.restamp == null) AccountDocument(0, 0) else state.account, restamp = state.restamp, bodies = state.bodies)
+    }
 
-/** Forget an account's sync progress on this device, all but an unfinished retention pass; see [stateAfterStop]. */
+/** Forget an account's sync progress on this device, all but what [stateAfterStop] keeps. */
 fun forgetProgress(preferences: SyncPreferences, uid: String) {
     preferences.set(stateKey(uid), stateAfterStop(parseState(preferences.get(stateKey(uid))))?.toText())
 }
@@ -71,6 +80,56 @@ fun stateKey(uid: String): String = "h-reader:sync:$uid"
 /** Storage key of the account this device last synced with. */
 const val ACCOUNT_KEY = "h-reader:sync-account"
 
+// Set, to the account's id, from just before a sign-out until this device's data is gone.
+private const val CLEAR_KEY = "h-reader:clear-due"
+
+// Set, to the account's id, from just before a sign-out until it is done.
+private const val SIGN_OUT_KEY = "h-reader:sign-out-due"
+
+// Set after a sign-out until the store's own saved copy of the account is gone, or someone signs in.
+private const val SAVED_KEY = "h-reader:saved-copy-due"
+
+/**
+ * What a sign-out still has to do, kept on this device so one cut short by
+ * the app closing is finished at its next start: the reader clears what it
+ * holds before loading it, and [SyncEngine] then signs out.
+ */
+class DueSignOut(private val preferences: SyncPreferences) {
+    /** Whether this device's data still has to be cleared. */
+    val clearDue: Boolean get() = preferences.get(CLEAR_KEY) != null
+
+    /** The account still to sign out of; null for none. */
+    val account: String? get() = preferences.get(SIGN_OUT_KEY)
+
+    /** Whether the store's own saved copy of an account signed out of still has to be cleared. */
+    val savedDue: Boolean get() = preferences.get(SAVED_KEY) != null
+
+    /** Note that [uid] is being signed out of and this device cleared; saved before it returns. */
+    fun begin(uid: String) {
+        preferences.set(SIGN_OUT_KEY, uid)
+        preferences.setNow(CLEAR_KEY, uid)
+    }
+
+    /** Note that this device's data is gone, and forget the account it came from and how far its sync had got. */
+    fun cleared() {
+        setOfNotNull(preferences.get(CLEAR_KEY), preferences.get(ACCOUNT_KEY)).forEach { uid -> preferences.set(stateKey(uid), null) }
+        preferences.set(ACCOUNT_KEY, null)
+        preferences.setNow(CLEAR_KEY, null)
+    }
+
+    /** Note that the account is signed out of, which leaves the store's saved copy to clear. */
+    fun signedOut() {
+        preferences.set(SAVED_KEY, "due")
+        preferences.setNow(SIGN_OUT_KEY, null)
+    }
+
+    /** Note that nothing is left to do: the saved copy is gone, or someone has signed in, whose changes it holds too. */
+    fun finished() {
+        preferences.set(SAVED_KEY, null)
+        preferences.setNow(SIGN_OUT_KEY, null)
+    }
+}
+
 /** Saved state as text. */
 fun SyncState.toText(): String =
     buildJsonObject {
@@ -84,6 +143,7 @@ fun SyncState.toText(): String =
             }
         }
         putJsonArray("pending") { pending.forEach { id -> add(JsonPrimitive(id)) } }
+        putJsonArray("bodies") { bodies.forEach { id -> add(JsonPrimitive(id)) } }
         putJsonObject("account") {
             put("retentionDays", account.retentionDays)
             put("updatedAt", account.updatedAt)
@@ -104,6 +164,11 @@ private fun JsonObject.string(name: String): String? = (this[name] as? JsonPrimi
 private fun JsonObject.long(name: String): Long? =
     (this[name] as? JsonPrimitive)?.takeIf { value -> !value.isString }?.doubleOrNull?.toLong()
 
+private fun JsonObject.strings(name: String): List<String> =
+    (this[name] as? JsonArray)
+        ?.mapNotNull { item -> (item as? JsonPrimitive)?.takeIf { primitive -> primitive.isString }?.content }
+        ?: emptyList()
+
 /** Read saved state; anything unreadable starts over. */
 fun parseState(raw: String?): SyncState {
     val value = try {
@@ -123,9 +188,8 @@ fun parseState(raw: String?): SyncState {
             cursor = value.long("cursor") ?: 0,
             merged = (value["merged"] as? JsonPrimitive)?.takeIf { item -> !item.isString }?.booleanOrNull ?: false,
             page = page,
-            pending = (value["pending"] as? JsonArray)
-                ?.mapNotNull { item -> (item as? JsonPrimitive)?.takeIf { primitive -> primitive.isString }?.content }
-                ?: emptyList(),
+            pending = value.strings("pending"),
+            bodies = value.strings("bodies"),
             account = (value["account"] as? JsonObject)?.let { saved ->
                 val days = saved.long("retentionDays")
                 val updatedAt = saved.long("updatedAt")
@@ -142,10 +206,3 @@ fun parseState(raw: String?): SyncState {
 
 /** When the entry listener starts: the cursor less an overlap for clock skew; 0 for no cursor. */
 fun listenFrom(cursor: Long, overlap: Long): Long = if (cursor > 0) maxOf(0, cursor - overlap) else 0
-
-/**
- * Whether signing in must wait for the person to choose: a different
- * account than the one this device last synced with, while the device still
- * holds data. One account's data is never uploaded into another.
- */
-fun needsChoice(lastUid: String, uid: String, hasData: Boolean): Boolean = lastUid.isNotEmpty() && lastUid != uid && hasData

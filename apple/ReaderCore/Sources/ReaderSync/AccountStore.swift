@@ -159,6 +159,9 @@ public protocol AccountStore {
     onError: @escaping @MainActor @Sendable (any Error) -> Void
   ) -> Stop
 
+  /// Ids of the feeds the account follows, read from the server; throws when it does not answer.
+  func followedFeeds() async throws -> Set<String>
+
   /// The newest server write time among the account's entries, read from the server; zero for
   /// none.
   func newestEntrySyncedAt() async throws -> Int64
@@ -203,7 +206,8 @@ public protocol AccountStore {
   /// Whether a shared body exists, asked of the server.
   func bodyExists(hash: String) async throws -> Bool
 
-  /// Create a shared body, expiring at `expireAt` when given.
+  /// Create a shared body, expiring at `expireAt` when given; throws `RefusedWriteError` when the
+  /// rules or the data refuse it.
   func createBody(hash: String, text: String, expireAt: Int64?) async throws
 
   /// A shared body's text; empty when there is none.

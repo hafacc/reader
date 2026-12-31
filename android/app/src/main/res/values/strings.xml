@@ -105,15 +105,18 @@
     <string name="sync_sign_in">Sign in</string>
     <string name="sync_continue_google">Continue with Google</string>
     <string name="sync_continue_apple">Continue with Apple</string>
+    <string name="sync_clears">Clears your feeds and articles from this device. They stay in your account.</string>
     <string name="sync_sign_out">Sign out</string>
+    <string name="sync_unsent">Some changes on this device have not reached your account. Signing out now loses them.</string>
+    <string name="sync_stay">Stay signed in</string>
+    <string name="sync_sign_out_anyway">Sign out anyway</string>
     <string name="sync_signed_in_as">Signed in as</string>
     <string name="sync_signed_in_apple">Signed in with Apple</string>
     <string name="sync_sign_ins">Ways to sign in</string>
     <string name="sync_google">Google</string>
     <string name="sync_apple">Apple</string>
     <string name="sync_connected">Connected</string>
-    <string name="sync_connect_google">Connect Google too, and either one opens this account.</string>
-    <string name="sync_connect_apple">Connect Apple too, and either one opens this account.</string>
+    <string name="sync_either_opens">Either one opens this account.</string>
     <string name="sync_connect_failed">Could not connect it. Try again.</string>
     <string name="sync_google_in_use">That Google account already has its own Reader account, so nothing changed. To use it, sign out and sign in with Google. To connect it here instead, first sign in with it at</string>
     <string name="sync_apple_in_use">That Apple Account already has its own Reader account, so nothing changed. To use it, sign out and sign in with Apple. To connect it here instead, first sign in with it at</string>
@@ -129,9 +132,13 @@
     <string name="sync_sign_in_failed">Sign-in did not work. Try again.</string>
     <string name="sync_email_in_use">That email address already has a Reader account. Sign in with Apple, then connect Google on this screen.</string>
     <string name="sync_waiting">Waiting for you</string>
-    <string name="sync_switch_body">This device holds another account\'s feeds and reading. Replace them with this account\'s, or cancel the sign-in.</string>
-    <string name="sync_switch_replace">Replace this device\'s data</string>
-    <string name="sync_switch_cancel">Cancel sign-in</string>
+    <plurals name="sync_missing_feeds">
+        <item quantity="one">This device has %1$s feed that is not in your account.</item>
+        <item quantity="other">This device has %1$s feeds that are not in your account.</item>
+    </plurals>
+    <string name="sync_missing_add">Add them to my account</string>
+    <string name="sync_missing_remove">Remove them</string>
+    <string name="sync_cancel_sign_in">Cancel sign-in</string>
     <string name="sync_delete_account">Delete account</string>
     <string name="sync_delete_confirm">Press again to delete your account</string>
     <string name="sync_delete_hint">Deletes your feeds, reading and settings from your account, then signs out. This device keeps its copy.</string>
